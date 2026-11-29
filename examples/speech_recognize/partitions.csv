@@ -1,7 +1,9 @@
-# Name,   Type, SubType, Offset,  Size, Flags
-# Note: if you have increased the bootloader size, make sure to update the offsets to avoid overlap
-nvs,      data, nvs,     0x9000,  0x6000,
-phy_init, data, phy,     ,        0x1000,
-factory,  app,  factory, ,        1024k,
-# storage,  data, spiffs,  ,        1024k,
-model,  data, spiffs,         , 0x2F0000,
+# Name,     Type, SubType, Offset,   Size,     Flags
+# The first 200K after the partition table is the Watcher's factory data
+# (device ID and keys, as laid out by the factory firmware). It is listed here
+# only so nothing else is placed on top of it. This app never reads or writes
+# it: Wi-Fi is set not to use NVS (see sdkconfig.defaults).
+nvsfactory, data, nvs,     0x9000,   200K,
+phy_init,   data, phy,     0x3B000,  0x1000,
+factory,    app,  factory, 0x40000,  3M,
+model,      data, spiffs,  0x340000, 0x2F0000,

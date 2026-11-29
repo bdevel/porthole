@@ -18,5 +18,6 @@ endfunction()
 
 add_compile_options(-Wno-unused-value)
 
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
 add_subdirectory(rlottie)
 target_link_libraries(${COMPONENT_LIB} INTERFACE rlottie)

@@ -1,0 +1,198 @@
+#include <math.h>
+#include "icons.h"
+
+typedef struct {
+    icon_t icon;
+    lv_color_t color;
+    int scale;
+} icon_data_t;
+
+static void rect(lv_draw_ctx_t *ctx, lv_color_t c, lv_coord_t x1, lv_coord_t y1, lv_coord_t x2, lv_coord_t y2, lv_coord_t radius)
+{
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = c;
+    d.bg_opa = LV_OPA_COVER;
+    d.radius = radius;
+    lv_area_t a = { x1, y1, x2, y2 };
+    lv_draw_rect(ctx, &d, &a);
+}
+
+static void ring(lv_draw_ctx_t *ctx, lv_color_t c, lv_coord_t cx, lv_coord_t cy, lv_coord_t r, lv_coord_t width)
+{
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = LV_OPA_TRANSP;
+    d.border_color = c;
+    d.border_width = width;
+    d.border_opa = LV_OPA_COVER;
+    d.radius = LV_RADIUS_CIRCLE;
+    lv_area_t a = { cx - r, cy - r, cx + r, cy + r };
+    lv_draw_rect(ctx, &d, &a);
+}
+
+static void triangle(lv_draw_ctx_t *ctx, lv_color_t c, lv_point_t p0, lv_point_t p1, lv_point_t p2)
+{
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = c;
+    d.bg_opa = LV_OPA_COVER;
+    lv_point_t pts[3] = { p0, p1, p2 };
+    lv_draw_polygon(ctx, &d, pts, 3);
+}
+
+void icon_draw(lv_draw_ctx_t *ctx, const lv_area_t *area, icon_t icon, lv_color_t c, int scale)
+{
+    lv_coord_t full = LV_MIN(lv_area_get_width(area), lv_area_get_height(area));
+    lv_coord_t w = full * scale / 100;
+    lv_coord_t cx = area->x1 + lv_area_get_width(area) / 2;
+    lv_coord_t cy = area->y1 + lv_area_get_height(area) / 2;
+    lv_coord_t u = w / 2;  // half size, every shape is laid out in these units
+
+    switch (icon) {
+    case ICON_RECORD: {
+        lv_coord_t r = u * 60 / 100;
+        rect(ctx, c, cx - r, cy - r, cx + r, cy + r, LV_RADIUS_CIRCLE);
+        break;
+    }
+    case ICON_PLAY: {
+        lv_coord_t h = u * 70 / 100;
+        triangle(ctx, c,
+                 (lv_point_t){ cx - h * 3 / 4, cy - h },
+                 (lv_point_t){ cx - h * 3 / 4, cy + h },
+                 (lv_point_t){ cx + h * 5 / 4, cy });
+        break;
+    }
+    case ICON_CAMERA: {
+        lv_coord_t bw = u * 85 / 100, bh = u * 55 / 100;
+        lv_coord_t top = cy - bh + u * 8 / 100;
+        rect(ctx, c, cx - u * 35 / 100, top - u * 22 / 100, cx + u * 10 / 100, top + 4, u * 8 / 100);  // viewfinder bump
+        rect(ctx, c, cx - bw, top, cx + bw, cy + bh, u * 16 / 100);                                    // body
+        ring(ctx, lv_color_black(), cx, cy + u * 10 / 100, u * 38 / 100, u * 10 / 100);                // lens rim
+        rect(ctx, lv_color_black(), cx + bw - u * 24 / 100, top + u * 12 / 100,
+             cx + bw - u * 12 / 100, top + u * 24 / 100, LV_RADIUS_CIRCLE);                              // flash
+        break;
+    }
+    case ICON_PHOTOS: {
+        lv_coord_t fw = u * 85 / 100, fh = u * 65 / 100, b = u * 9 / 100;
+        rect(ctx, c, cx - fw, cy - fh, cx + fw, cy + fh, u * 12 / 100);                        // frame
+        rect(ctx, lv_color_black(), cx - fw + b, cy - fh + b, cx + fw - b, cy + fh - b, u * 6 / 100);  // picture
+        lv_coord_t base = cy + fh - b - 1;
+        triangle(ctx, c, (lv_point_t){ cx - fw + b, base }, (lv_point_t){ cx - u * 20 / 100, cy - u * 22 / 100 },
+                 (lv_point_t){ cx + u * 30 / 100, base });                                    // big mountain
+        triangle(ctx, c, (lv_point_t){ cx + u * 5 / 100, base }, (lv_point_t){ cx + u * 40 / 100, cy + u * 5 / 100 },
+                 (lv_point_t){ cx + fw - b, base });                                          // small mountain
+        lv_coord_t sr = u * 13 / 100;
+        rect(ctx, c, cx + u * 42 / 100 - sr, cy - u * 32 / 100 - sr, cx + u * 42 / 100 + sr, cy - u * 32 / 100 + sr,
+             LV_RADIUS_CIRCLE);                                                               // sun
+        break;
+    }
+    case ICON_SPEAKER: {
+        lv_coord_t left = cx - u * 70 / 100;
+        rect(ctx, c, left, cy - u * 22 / 100, left + u * 30 / 100, cy + u * 22 / 100, u * 6 / 100);  // magnet
+        triangle(ctx, c, (lv_point_t){ left + u * 20 / 100, cy },
+                 (lv_point_t){ left + u * 70 / 100, cy - u * 55 / 100 },
+                 (lv_point_t){ left + u * 70 / 100, cy + u * 55 / 100 });                          // cone
+        lv_draw_arc_dsc_t arc;
+        lv_draw_arc_dsc_init(&arc);
+        arc.color = c;
+        arc.width = LV_MAX(3, u * 10 / 100);
+        arc.rounded = 1;
+        lv_point_t o = { left + u * 75 / 100, cy };
+        lv_draw_arc(ctx, &arc, &o, u * 35 / 100, 315, 45);  // small wave
+        lv_draw_arc(ctx, &arc, &o, u * 65 / 100, 315, 45);  // big wave
+        break;
+    }
+    case ICON_MESSAGE: {
+        lv_coord_t bw = u * 80 / 100, bh = u * 55 / 100, top = cy - u * 55 / 100;
+        rect(ctx, c, cx - bw, top, cx + bw, top + bh * 2, u * 30 / 100);  // bubble
+        triangle(ctx, c, (lv_point_t){ cx - u * 45 / 100, top + bh * 2 - 2 },
+                 (lv_point_t){ cx - u * 5 / 100, top + bh * 2 - 2 },
+                 (lv_point_t){ cx - u * 55 / 100, top + bh * 2 + u * 35 / 100 });     // tail
+        lv_coord_t r = u * 9 / 100, dy = top + bh;
+        for (int k = -1; k <= 1; k++) {
+            lv_coord_t dx = cx + k * u * 35 / 100;
+            rect(ctx, lv_color_black(), dx - r, dy - r, dx + r, dy + r, LV_RADIUS_CIRCLE);  // dots
+        }
+        break;
+    }
+    case ICON_GEAR: {
+        lv_coord_t ro = u * 62 / 100, ri = u * 22 / 100, tw = u * 16 / 100, tl = u * 82 / 100;
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.bg_color = c;
+        d.bg_opa = LV_OPA_COVER;
+        for (int k = 0; k < 8; k++) {  // eight teeth, each a small rotated quad
+            float a = k * 3.14159265f / 4, ca = cosf(a), sa = sinf(a);
+            lv_point_t q[4] = {
+                { cx + (lv_coord_t)(ca * ro - sa * tw), cy + (lv_coord_t)(sa * ro + ca * tw) },
+                { cx + (lv_coord_t)(ca * tl - sa * tw), cy + (lv_coord_t)(sa * tl + ca * tw) },
+                { cx + (lv_coord_t)(ca * tl + sa * tw), cy + (lv_coord_t)(sa * tl - ca * tw) },
+                { cx + (lv_coord_t)(ca * ro + sa * tw), cy + (lv_coord_t)(sa * ro - ca * tw) },
+            };
+            lv_draw_polygon(ctx, &d, q, 4);
+        }
+        rect(ctx, c, cx - ro, cy - ro, cx + ro, cy + ro, LV_RADIUS_CIRCLE);                      // body
+        rect(ctx, lv_color_black(), cx - ri, cy - ri, cx + ri, cy + ri, LV_RADIUS_CIRCLE);      // hole
+        break;
+    }
+    case ICON_RADIO: {
+        lv_coord_t bw = u * 85 / 100, top = cy - u * 30 / 100, bot = cy + u * 60 / 100;
+        triangle(ctx, c, (lv_point_t){ cx + u * 25 / 100, top + 2 },            // aerial
+                 (lv_point_t){ cx + u * 70 / 100, cy - u * 85 / 100 },
+                 (lv_point_t){ cx + u * 35 / 100, top + 2 });
+        rect(ctx, c, cx - bw, top, cx + bw, bot, u * 16 / 100);                  // body
+        lv_coord_t sx = cx - u * 38 / 100, sy = (top + bot) / 2, sr = u * 26 / 100;
+        rect(ctx, lv_color_black(), sx - sr, sy - sr, sx + sr, sy + sr, LV_RADIUS_CIRCLE);  // speaker
+        rect(ctx, c, sx - sr / 3, sy - sr / 3, sx + sr / 3, sy + sr / 3, LV_RADIUS_CIRCLE);
+        lv_coord_t dx = cx + u * 20 / 100;
+        rect(ctx, lv_color_black(), dx, top + u * 18 / 100, cx + bw - u * 14 / 100, top + u * 38 / 100, 4);  // dial
+        rect(ctx, lv_color_black(), dx, top + u * 52 / 100, dx + u * 18 / 100, top + u * 70 / 100, LV_RADIUS_CIRCLE);  // knobs
+        rect(ctx, lv_color_black(), dx + u * 30 / 100, top + u * 52 / 100, dx + u * 48 / 100, top + u * 70 / 100, LV_RADIUS_CIRCLE);
+        break;
+    }
+    case ICON_STOP:
+    default: {
+        lv_coord_t s = u * 55 / 100;
+        rect(ctx, c, cx - s, cy - s, cx + s, cy + s, u * 18 / 100);
+        break;
+    }
+    }
+}
+
+static void icon_obj_draw_cb(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_target(e);
+    icon_data_t *d = lv_obj_get_user_data(obj);
+    lv_area_t a;
+    lv_obj_get_coords(obj, &a);
+    icon_draw(lv_event_get_draw_ctx(e), &a, d->icon, d->color, d->scale);
+}
+
+static void icon_obj_delete_cb(lv_event_t *e)
+{
+    lv_mem_free(lv_obj_get_user_data(lv_event_get_target(e)));
+}
+
+lv_obj_t *icon_obj_create(lv_obj_t *parent, lv_coord_t size, icon_t icon, lv_color_t color)
+{
+    lv_obj_t *obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_size(obj, size, size);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    icon_data_t *d = lv_mem_alloc(sizeof(icon_data_t));
+    *d = (icon_data_t){ icon, color, 100 };
+    lv_obj_set_user_data(obj, d);
+    lv_obj_add_event_cb(obj, icon_obj_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(obj, icon_obj_delete_cb, LV_EVENT_DELETE, NULL);
+    return obj;
+}
+
+void icon_obj_set(lv_obj_t *obj, icon_t icon, lv_color_t color, int scale)
+{
+    icon_data_t *d = lv_obj_get_user_data(obj);
+    if (d->icon != icon || d->color.full != color.full || d->scale != scale) {
+        *d = (icon_data_t){ icon, color, scale };
+        lv_obj_invalidate(obj);
+    }
+}

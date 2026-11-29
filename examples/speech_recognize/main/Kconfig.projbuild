@@ -1,0 +1,28 @@
+menu "Watcher"
+
+    config WATCHER_WIFI_SSID
+        string "Wi-Fi network name"
+        default ""
+        help
+            Leave empty to run without Wi-Fi. Set it with `make wifi`, which
+            keeps it in sdkconfig (that file is ignored by git).
+
+    config WATCHER_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config WATCHER_API_TOKEN
+        string "API token"
+        default ""
+        help
+            Every request to the Watcher's API must send
+            "Authorization: Bearer <token>". With no token set the API
+            refuses everything. `make wifi` generates one.
+
+    config WATCHER_HOSTNAME
+        string "Network name"
+        default "watcher"
+        help
+            The Watcher answers at http://<name>.local on your network.
+
+endmenu

@@ -7,6 +7,35 @@ The project provides basic SDK for the SenseCAP Watcher, as well as the examples
 
 ## Getting Started
 
+### Quick start on macOS
+
+On a Mac, follow [SETUP.md](SETUP.md) first. It covers the USB serial driver the Watcher needs (without it, flashing fails with a checksum error) and the other macOS quirks. After that, use the Makefile from the repo root:
+
+```sh
+make doctor     # check that ESP-IDF, the driver and the serial port are ready
+make flash      # build and flash the default example (speech_recognize)
+make monitor    # watch the serial output, Ctrl+] to exit
+make flash EXAMPLE=lvgl_demo
+```
+
+Run `make help` for every target and setting. The steps below are the manual equivalent.
+
+To send messages, pictures and questions to the Watcher over Wi-Fi (from a security camera, a script, or a Claude Code hook), see [MESSAGES.md](MESSAGES.md).
+
+### The apps
+
+The default firmware (`examples/speech_recognize`) opens on a home screen. Turn the knob to choose an app, click to open it, and double click to come back.
+
+| App | What it does |
+| --- | --- |
+| Messages | Messages, pictures, voice and questions sent over Wi-Fi. Hold the knob to talk to your Mac. See [MESSAGES.md](MESSAGES.md). |
+| Recorder | Hold to record, let go to hear it. Recordings are saved to the SD card and listed: turn to pick one, click to play. |
+| Camera | Live preview, click to take a photo. |
+| Photos | Turn to browse photos, hold for a menu with Delete. |
+| Sounds | Speaker tests and alert tones. |
+| Radio | Internet radio: KUOW, KNKX and C89.5. Turn to choose, click to play. While playing, turn for volume. It keeps playing in the background. To add a station, add a line to `radio_stations` in `main/radio.c` (MP3 or AAC over plain http). |
+| Settings | Volume, LED and screen brightness, Wi-Fi and battery, restart and power off. |
+
 ### Install ESP IDF
 
 Follow instructions in this guide

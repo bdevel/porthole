@@ -1,0 +1,75 @@
+#pragma once
+
+#include <stdbool.h>
+#include "lvgl.h"
+#include "icons.h"
+
+// Knob input, delivered to the active app on the LVGL task (LVGL is locked).
+typedef enum {
+    INPUT_ROTATE_LEFT,   // counter-clockwise
+    INPUT_ROTATE_RIGHT,  // clockwise
+    INPUT_PRESS_DOWN,
+    INPUT_PRESS_UP,
+    INPUT_CLICK,         // a single click, sent once the double click window has passed
+    INPUT_DOUBLE_CLICK,  // reserved: always returns to the home screen
+    INPUT_LONG_PRESS,    // held for about a second (the press still ends with PRESS_UP)
+} input_event_t;
+
+typedef struct {
+    const char *name;
+    icon_t icon;
+    uint32_t color;  // 0xRRGGBB, a plain number so apps can be const
+    // Build the app's screen under parent. Called each time the app opens.
+    void (*enter)(lv_obj_t *parent);
+    // Stop any work. The screen is deleted after this returns.
+    void (*leave)(void);
+    void (*on_input)(input_event_t ev);
+    // Optional: a count shown next to the name on the home screen.
+    int (*badge)(void);
+} app_t;
+
+// Starts the knob, the home screen and the app list. Call after bsp_lvgl_init().
+void app_manager_start(const app_t *const *apps, int count);
+
+// True while the knob is held down. Safe from any task.
+bool input_is_pressed(void);
+
+// Opens an app by its index in the list, as if it were picked on the home screen.
+void app_manager_open(int index);
+void app_manager_go_home(void);
+
+// Sends a knob event as if the knob had been used. For self tests.
+void app_manager_inject(input_event_t ev);
+
+// The calls below must be made with LVGL locked (or from the LVGL task).
+
+// While set, every knob event goes to hook first; it returns true to keep it.
+void app_manager_set_input_hook(bool (*hook)(input_event_t ev));
+// Opens app if it is not already open.
+void app_manager_show(const app_t *app);
+// The open app, or NULL on the home screen.
+const app_t *app_manager_active(void);
+// Redraws the home screen, for example after a badge count changed.
+void app_manager_refresh_home(void);
+
+// The colours every screen uses.
+#define COLOR_BG     lv_color_black()
+#define COLOR_TEXT   lv_color_hex(0xEEEEEE)
+#define COLOR_DIM    lv_color_hex(0x9E9E9E)
+#define COLOR_TRACK  lv_color_hex(0x262626)
+#define COLOR_RED    lv_color_hex(0xE53935)
+#define COLOR_GREEN  lv_color_hex(0x43A047)
+#define COLOR_BLUE   lv_color_hex(0x1E88E5)
+#define COLOR_AMBER  lv_color_hex(0xFFB300)
+
+#if LV_FONT_MONTSERRAT_28
+#define FONT_TITLE (&lv_font_montserrat_28)
+#else
+#define FONT_TITLE LV_FONT_DEFAULT
+#endif
+
+#if LV_FONT_MONTSERRAT_20
+#define FONT_BODY (&lv_font_montserrat_20)
+#else
+#define FONT_BODY LV_FONT_DEFAULT
+#endif

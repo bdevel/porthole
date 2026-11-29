@@ -1,0 +1,452 @@
+// Sounds: speaker range tests and alert tones, all synthesized on the fly.
+// Turn to choose, click to play (click again to stop). The Volume item cycles
+// the speaker volume.
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/idf_additions.h"
+#include "freertos/queue.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "sensecap-watcher.h"
+#include "app.h"
+#include "apps.h"
+#include "radio.h"
+#include "settings.h"
+
+static const char *TAG = "sounds";
+
+#define RATE        (48000)  // tones up to 16 kHz need more than 32 kHz
+#define CHUNK       (256)    // samples per I2S write
+#define FADE_MS     (4)      // every note fades in and out so it never clicks
+
+typedef enum { W_SINE, W_BUZZ, W_BELL } wave_t;
+
+typedef struct {
+    float f0, f1;     // start and end frequency, 0 = silence
+    uint16_t ms;
+    wave_t wave;
+    float amp;        // 0 to 1
+    uint8_t volume;   // speaker volume for this note, 0 keeps the current one
+    const char *label;
+} note_t;
+
+typedef struct {
+    const char *name;
+    const char *group;
+    const note_t *notes;
+    int count;
+} sound_t;
+
+#define N(...) ((const note_t[]){ __VA_ARGS__ })
+#define REST(ms) { 0, 0, ms, W_SINE, 0, 0, NULL }
+#define T(f0, f1, ms, wave, amp) { f0, f1, ms, wave, amp, 0, NULL }
+#define SOUND(name, group, ...) { name, group, N(__VA_ARGS__), sizeof(N(__VA_ARGS__)) / sizeof(note_t) }
+
+// Musical notes used by the alerts
+#define A4 440.0f
+#define C5 523.3f
+#define E5 659.3f
+#define G5 784.0f
+#define F5 698.5f
+#define A5 880.0f
+#define C6 1046.5f
+#define E6 1318.5f
+
+static const sound_t sounds[] = {
+    SOUND("Sweep", "Speaker test",
+          { 60, 16000, 8000, W_SINE, 0.7f, 0, "60 Hz to 16 kHz" }),
+    SOUND("Tone ladder", "Speaker test",
+          { 100, 100, 700, W_SINE, 0.7f, 0, "100 Hz" }, REST(150),
+          { 250, 250, 700, W_SINE, 0.7f, 0, "250 Hz" }, REST(150),
+          { 500, 500, 700, W_SINE, 0.7f, 0, "500 Hz" }, REST(150),
+          { 1000, 1000, 700, W_SINE, 0.7f, 0, "1 kHz" }, REST(150),
+          { 2000, 2000, 700, W_SINE, 0.7f, 0, "2 kHz" }, REST(150),
+          { 4000, 4000, 700, W_SINE, 0.7f, 0, "4 kHz" }, REST(150),
+          { 8000, 8000, 700, W_SINE, 0.7f, 0, "8 kHz" }, REST(150),
+          { 9000, 9000, 700, W_SINE, 0.7f, 0, "9 kHz" }, REST(150),
+          { 10000, 10000, 700, W_SINE, 0.7f, 0, "10 kHz" }, REST(150),
+          { 11000, 11000, 700, W_SINE, 0.7f, 0, "11 kHz" }, REST(150),
+          { 12000, 12000, 700, W_SINE, 0.7f, 0, "12 kHz" }, REST(150),
+          { 13000, 13000, 700, W_SINE, 0.7f, 0, "13 kHz" }, REST(150),
+          { 14000, 14000, 700, W_SINE, 0.7f, 0, "14 kHz" }, REST(150),
+          { 15000, 15000, 700, W_SINE, 0.7f, 0, "15 kHz" }, REST(150),
+          { 16000, 16000, 700, W_SINE, 0.7f, 0, "16 kHz" }),
+    SOUND("Volume steps", "Speaker test",
+          { 1000, 1000, 600, W_SINE, 0.7f, 20, "Volume 20" }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 40, "Volume 40" }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 60, "Volume 60" }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 80, "Volume 80" }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 95, "Volume 95" }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 100, "Volume 100" }),
+    // Every step has the same strength, so any change in loudness is the
+    // speaker itself. The loudest steps are the best pitches for alerts.
+    SOUND("Loudness by pitch", "Speaker test",
+          { 300, 300, 450, W_SINE, 0.8f, 0, "300 Hz, same strength" }, REST(150),
+          { 500, 500, 450, W_SINE, 0.8f, 0, "500 Hz, same strength" }, REST(150),
+          { 700, 700, 450, W_SINE, 0.8f, 0, "700 Hz, same strength" }, REST(150),
+          { 1000, 1000, 450, W_SINE, 0.8f, 0, "1 kHz, same strength" }, REST(150),
+          { 1500, 1500, 450, W_SINE, 0.8f, 0, "1.5 kHz, same strength" }, REST(150),
+          { 2000, 2000, 450, W_SINE, 0.8f, 0, "2 kHz, same strength" }, REST(150),
+          { 2500, 2500, 450, W_SINE, 0.8f, 0, "2.5 kHz, same strength" }, REST(150),
+          { 3000, 3000, 450, W_SINE, 0.8f, 0, "3 kHz, same strength" }, REST(150),
+          { 3500, 3500, 450, W_SINE, 0.8f, 0, "3.5 kHz, same strength" }, REST(150),
+          { 4000, 4000, 450, W_SINE, 0.8f, 0, "4 kHz, same strength" }, REST(150),
+          { 5000, 5000, 450, W_SINE, 0.8f, 0, "5 kHz, same strength" }, REST(150),
+          { 6000, 6000, 450, W_SINE, 0.8f, 0, "6 kHz, same strength" }, REST(150),
+          { 8000, 8000, 450, W_SINE, 0.8f, 0, "8 kHz, same strength" }),
+    SOUND("Chime", "Alert",
+          T(E5, E5, 350, W_BELL, 0.8f), T(A5, A5, 700, W_BELL, 0.8f)),
+    SOUND("Success", "Alert",
+          T(C5, C5, 110, W_BELL, 0.8f), T(E5, E5, 110, W_BELL, 0.8f), T(G5, G5, 110, W_BELL, 0.8f),
+          T(C6, C6, 450, W_BELL, 0.8f)),
+    SOUND("Error", "Alert",
+          T(A4, A4, 180, W_BUZZ, 0.8f), REST(90), T(A4, A4, 350, W_BUZZ, 0.8f)),
+    SOUND("Notification", "Alert",
+          T(E6, E6, 600, W_BELL, 0.8f)),
+    SOUND("Timer done", "Alert",
+          T(2000, 2000, 120, W_SINE, 0.9f), REST(100), T(2000, 2000, 120, W_SINE, 0.9f), REST(100),
+          T(2000, 2000, 120, W_SINE, 0.9f), REST(500),
+          T(2000, 2000, 120, W_SINE, 0.9f), REST(100), T(2000, 2000, 120, W_SINE, 0.9f), REST(100),
+          T(2000, 2000, 120, W_SINE, 0.9f)),
+    SOUND("Alarm", "Alert",
+          T(880, 880, 250, W_BUZZ, 0.9f), T(660, 660, 250, W_BUZZ, 0.9f),
+          T(880, 880, 250, W_BUZZ, 0.9f), T(660, 660, 250, W_BUZZ, 0.9f),
+          T(880, 880, 250, W_BUZZ, 0.9f), T(660, 660, 250, W_BUZZ, 0.9f),
+          T(880, 880, 250, W_BUZZ, 0.9f), T(660, 660, 250, W_BUZZ, 0.9f)),
+    SOUND("Start listening", "Alert",
+          T(700, 1400, 160, W_SINE, 0.8f)),
+    SOUND("Stop listening", "Alert",
+          T(1400, 700, 160, W_SINE, 0.8f)),
+    SOUND("Low battery", "Alert",
+          T(C6, C6, 200, W_SINE, 0.7f), T(A5, A5, 200, W_SINE, 0.7f), T(F5, F5, 400, W_SINE, 0.7f)),
+};
+#define SOUND_COUNT ((int)(sizeof(sounds) / sizeof(sounds[0])))
+#define VOLUME_ITEM SOUND_COUNT  // the last item in the list
+
+static const uint8_t volume_steps[] = { 25, 50, 75, 95, 100 };
+
+typedef struct {
+    int sound;            // index into sounds[], or -1 to play pcm
+    const int16_t *pcm;   // mono samples, owned by the caller
+    size_t samples;
+    int rate;
+} job_t;
+
+static QueueHandle_t play_q;
+static const int16_t *volatile pcm_playing;
+static const int16_t *volatile pcm_queued;
+static volatile bool stop_requested;
+static volatile bool playing;
+static const char *volatile now_label;
+
+/* UI */
+static bool ui_alive;
+static int selected;
+static lv_obj_t *group, *name, *hint, *icon;
+static lv_timer_t *tick;
+
+/* ---------- synthesis ---------- */
+
+// The BSP caps volume at 95 to avoid distortion. Above that, go to the codec
+// directly so 100 is really 100.
+static void set_volume(int v)
+{
+    if (v > 95) {
+        esp_codec_dev_set_out_vol(bsp_codec_speaker_get(), v);
+    } else {
+        bsp_codec_volume_set(v, NULL);
+    }
+}
+
+static float wave_sample(wave_t w, float phase)
+{
+    float s = sinf(phase);
+    switch (w) {
+    case W_BUZZ: return 0.7f * s + 0.25f * sinf(3 * phase) + 0.12f * sinf(5 * phase);  // square-ish
+    case W_BELL: return 0.75f * s + 0.2f * sinf(2 * phase) + 0.08f * sinf(4.2f * phase);
+    default:     return s;
+    }
+}
+
+static void play_note(const note_t *n, int16_t *buf)
+{
+    if (n->volume) {
+        set_volume(n->volume);
+    }
+    if (n->label) {
+        now_label = n->label;
+    }
+    int total = RATE * n->ms / 1000;
+    int fade = RATE * FADE_MS / 1000;
+    float phase = 0;
+    // Exponential sweeps sound even across the range, so use a ratio per sample.
+    float ratio = (n->f0 > 0 && n->f1 > 0 && total > 0) ? powf(n->f1 / n->f0, 1.0f / total) : 1.0f;
+    float f = n->f0;
+    for (int i = 0; i < total && !stop_requested;) {
+        int k = 0;
+        for (; k < CHUNK && i < total; k++, i++) {
+            float v = 0;
+            if (n->f0 > 0) {
+                float env = 1.0f;
+                if (n->wave == W_BELL) {
+                    env = expf(-4.0f * i / total);  // ring out
+                }
+                if (i < fade) {
+                    env *= (float)i / fade;
+                } else if (total - i < fade) {
+                    env *= (float)(total - i) / fade;
+                }
+                v = n->amp * env * wave_sample(n->wave, phase);
+                phase += 2 * (float)M_PI * f / RATE;
+                if (phase > 2 * (float)M_PI) {
+                    phase -= 2 * (float)M_PI;
+                }
+                f *= ratio;
+            }
+            buf[k] = (int16_t)(v * 32000);
+        }
+        size_t done = 0;
+        bsp_i2s_write(buf, k * sizeof(int16_t), &done, 0);
+    }
+}
+
+static void write_silence(int16_t *buf, int rate, int ms)
+{
+    memset(buf, 0, CHUNK * sizeof(int16_t));
+    for (int left = rate * ms / 1000; left > 0; left -= CHUNK) {
+        size_t done = 0;
+        bsp_i2s_write(buf, LV_MIN(left, CHUNK) * sizeof(int16_t), &done, 0);
+    }
+}
+
+static void play_pcm(const job_t *job, int16_t *buf)
+{
+    ESP_LOGI(TAG, "Playing %u samples of audio at %d Hz", (unsigned)job->samples, job->rate);
+    if (bsp_codec_set_fs(job->rate, 16, 1) != ESP_OK) {
+        ESP_LOGE(TAG, "Codec does not accept %d Hz", job->rate);
+        return;
+    }
+    set_volume(settings_volume());
+    write_silence(buf, job->rate, 60);  // let the amplifier's switch on pop pass
+    for (size_t i = 0; i < job->samples && !stop_requested; i += CHUNK) {
+        size_t n = LV_MIN(job->samples - i, CHUNK), done = 0;
+        bsp_i2s_write((void *)(job->pcm + i), n * sizeof(int16_t), &done, 0);
+    }
+    write_silence(buf, job->rate, 60);
+}
+
+static void sound_task(void *arg)
+{
+    static int16_t buf[CHUNK];
+    job_t job;
+    while (1) {
+        xQueueReceive(play_q, &job, portMAX_DELAY);
+        radio_stop_and_wait();  // only things played on purpose get this far
+        stop_requested = false;
+        playing = true;
+        now_label = NULL;
+        if (job.sound < 0) {
+            pcm_playing = job.pcm;
+            if (pcm_queued == job.pcm) {
+                pcm_queued = NULL;
+            }
+            play_pcm(&job, buf);
+            pcm_playing = NULL;
+            bsp_codec_dev_stop();
+            playing = false;
+            continue;
+        }
+        const sound_t *s = &sounds[job.sound];
+        ESP_LOGI(TAG, "Playing %s at volume %d", s->name, settings_volume());
+        if (bsp_codec_set_fs(RATE, 16, 1) != ESP_OK) {
+            ESP_LOGE(TAG, "Codec does not accept %d Hz", RATE);
+        }
+        set_volume(settings_volume());
+        // A little silence first, so the amplifier's switch on pop is not mixed in.
+        play_note(&(note_t)REST(60), buf);
+        for (int i = 0; i < s->count && !stop_requested; i++) {
+            play_note(&s->notes[i], buf);
+        }
+        play_note(&(note_t)REST(60), buf);
+        bsp_codec_dev_stop();
+        playing = false;
+    }
+}
+
+/* ---------- UI ---------- */
+
+static void refresh(void)
+{
+    static char buf[32];
+    if (selected == VOLUME_ITEM) {
+        lv_label_set_text(group, "Setting");
+        snprintf(buf, sizeof(buf), "Volume %d", settings_volume());
+        lv_label_set_text(name, buf);
+        lv_label_set_text(hint, "Click to change");
+        icon_obj_set(icon, ICON_SPEAKER, COLOR_TEXT, 100);
+        return;
+    }
+    const sound_t *s = &sounds[selected];
+    lv_label_set_text(group, s->group);
+    lv_label_set_text(name, s->name);
+    if (playing) {
+        lv_label_set_text(hint, now_label ? now_label : "Playing");
+        icon_obj_set(icon, ICON_PLAY, COLOR_GREEN, 100);
+    } else {
+        snprintf(buf, sizeof(buf), "Click to play, volume %d", settings_volume());
+        lv_label_set_text(hint, buf);
+        icon_obj_set(icon, strcmp(s->group, "Alert") == 0 ? ICON_SPEAKER : ICON_PLAY,
+                     strcmp(s->group, "Alert") == 0 ? COLOR_AMBER : COLOR_BLUE, 100);
+    }
+}
+
+static void tick_cb(lv_timer_t *t)
+{
+    refresh();
+}
+
+static void enter(lv_obj_t *scr)
+{
+    group = lv_label_create(scr);
+    lv_obj_set_style_text_color(group, COLOR_DIM, 0);
+    lv_obj_align(group, LV_ALIGN_TOP_MID, 0, 60);
+
+    icon = icon_obj_create(scr, 150, ICON_PLAY, COLOR_BLUE);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -35);
+
+    name = lv_label_create(scr);
+    lv_obj_set_style_text_font(name, FONT_TITLE, 0);
+    lv_obj_align(name, LV_ALIGN_CENTER, 0, 75);
+
+    hint = lv_label_create(scr);
+    lv_obj_set_style_text_color(hint, COLOR_DIM, 0);
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 115);
+
+    lv_obj_t *back = lv_label_create(scr);
+    lv_label_set_text(back, "Double click for home");
+    lv_obj_set_style_text_color(back, COLOR_TRACK, 0);
+    lv_obj_align(back, LV_ALIGN_BOTTOM_MID, 0, -40);
+
+    ui_alive = true;
+    refresh();
+    tick = lv_timer_create(tick_cb, 100, NULL);
+}
+
+static void leave(void)
+{
+    ui_alive = false;
+    stop_requested = true;
+    lv_timer_del(tick);
+}
+
+static void on_input(input_event_t ev)
+{
+    int items = SOUND_COUNT + 1;
+    switch (ev) {
+    case INPUT_ROTATE_RIGHT:
+        selected = (selected + 1) % items;
+        break;
+    case INPUT_ROTATE_LEFT:
+        selected = (selected + items - 1) % items;
+        break;
+    case INPUT_CLICK:
+        if (playing) {
+            stop_requested = true;
+        } else if (selected == VOLUME_ITEM) {
+            int v = volume_steps[0];
+            for (int i = 0; i < (int)sizeof(volume_steps); i++) {
+                if (volume_steps[i] > settings_volume()) {
+                    v = volume_steps[i];
+                    break;
+                }
+            }
+            settings_set_volume(v);  // the same volume as in the Settings app
+            settings_save();
+        } else {
+            job_t job = { .sound = selected };
+            xQueueSend(play_q, &job, 0);
+            playing = true;  // show it right away; the task confirms
+        }
+        break;
+    default:
+        return;
+    }
+    refresh();
+}
+
+void sounds_init(void)
+{
+    play_q = xQueueCreate(1, sizeof(job_t));
+    BaseType_t ok = xTaskCreateWithCaps(sound_task, "sounds", 4096, NULL, 5, NULL, MALLOC_CAP_SPIRAM);
+    assert(ok == pdPASS);
+}
+
+const app_t app_sounds = {
+    .name = "Sounds",
+    .icon = ICON_SPEAKER,
+    .color = 0x8E24AA,
+    .enter = enter,
+    .leave = leave,
+    .on_input = on_input,
+};
+
+static bool same_name(const char *a, const char *b)
+{
+    while (*a || *b) {
+        while (*a == ' ' || *a == '-' || *a == '_') a++;
+        while (*b == ' ' || *b == '-' || *b == '_') b++;
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+            return false;
+        }
+        if (*a) a++;
+        if (*b) b++;
+    }
+    return true;
+}
+
+bool sounds_play_named(const char *name)
+{
+    if (name == NULL || recorder_busy() || radio_playing()) {
+        return false;  // notifications do not interrupt the radio
+    }
+    for (int i = 0; i < SOUND_COUNT; i++) {
+        if (same_name(name, sounds[i].name)) {
+            job_t job = { .sound = i };
+            return xQueueSend(play_q, &job, 0) == pdTRUE;
+        }
+    }
+    ESP_LOGW(TAG, "No sound named \"%s\"", name);
+    return false;
+}
+
+bool sounds_play_pcm(const int16_t *pcm, size_t samples, int rate)
+{
+    if (pcm == NULL || samples == 0 || recorder_busy()) {
+        return false;
+    }
+    if (playing) {
+        stop_requested = true;  // a new voice message cuts off whatever is playing
+    }
+    job_t job = { .sound = -1, .pcm = pcm, .samples = samples, .rate = rate };
+    pcm_queued = pcm;  // counts as in use from now, not only once it starts
+    if (xQueueSend(play_q, &job, pdMS_TO_TICKS(500)) != pdTRUE) {
+        pcm_queued = NULL;
+        return false;
+    }
+    return true;
+}
+
+bool sounds_pcm_in_use(const void *pcm)
+{
+    return pcm != NULL && (pcm == pcm_playing || pcm == pcm_queued);
+}
+
+void sounds_stop(void)
+{
+    stop_requested = true;
+}

@@ -87,3 +87,7 @@ dependencies.lock
 
 # managed_components for examples
 managed_components
+
+# Device unique factory data (keys and IDs)
+backups/
+nvsfactory*.bin

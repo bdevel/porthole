@@ -1,157 +1,213 @@
+// Startup: mounts the SD card, starts the display and opens the home screen.
+//
+// The wake word code below (feed_Task, detect_Task, wakeup_init) is not used
+// yet. It is kept for trying on device speech recognition later.
 
 #include <stdio.h>
-#include <inttypes.h>
-#include <sdkconfig.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+#include <sys/stat.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/queue.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_wn_iface.h"
 #include "esp_wn_models.h"
 #include "esp_afe_sr_models.h"
-#include "esp_mn_iface.h"
-#include "esp_mn_models.h"
 #include "model_path.h"
-#include "string.h"
 
 #include "sensecap-watcher.h"
+#include "apps.h"
+#include "radio.h"
+#include "settings.h"
+#include "voice.h"
+#include "lv_psram.h"
+#include "messages.h"
+#include "net.h"
 
-#define BUFFER_SIZE      (1024)
-#define SAMPLE_RATE      (16000) // For recording
-#define SAMPLE_CHANNELS  (1)
-#define DEFAULT_VOLUME   (100)
-#define RECORDING_LENGTH (300)
-typedef struct __attribute__((packed))
+static const char *TAG = "main";
+
+// Set to 1 to run a self test at startup that goes through every app without
+// touching the knob, and logs what happens. Watch it with `make monitor`.
+// 3 plays each radio station for 10 seconds.
+// 2 runs only the hold to talk test: once on Wi-Fi it opens Messages and holds
+// the knob for 6 seconds, so something can be said to the Watcher meanwhile.
+#define SELF_TEST (0)
+
+static void wait_ms(int ms)
 {
-    uint8_t ignore_0[22];
-    uint16_t num_channels;
-    uint32_t sample_rate;
-    uint8_t ignore_1[6];
-    uint16_t bits_per_sample;
-    uint8_t ignore_2[4];
-    uint32_t data_size;
-    uint8_t data[];
-} dumb_wav_header_t;
+    vTaskDelay(pdMS_TO_TICKS(ms));
+}
 
-/* Globals */
-static const char *TAG = "example";
-static QueueHandle_t audio_button_q = NULL;
+static void self_test(void)
+{
+    ESP_LOGI(TAG, "Self test: recorder, hold for 2 s then let go");
+    app_manager_open(1);
+    wait_ms(1500);
+    app_manager_inject(INPUT_PRESS_DOWN);
+    wait_ms(2000);
+    app_manager_inject(INPUT_PRESS_UP);
+    wait_ms(4000);
+    ESP_LOGI(TAG, "Self test: recorder, play the newest from the list");
+    app_manager_inject(INPUT_CLICK);
+    wait_ms(3500);
+    ESP_LOGI(TAG, "Self test: recorder, going home");
+    app_manager_go_home();
+    ESP_LOGI(TAG, "Self test: recorder, back home");
 
-int detect_flag = 0;
+    ESP_LOGI(TAG, "Self test: messages, a local message and a question");
+    message_in_t *m = calloc(1, sizeof(*m));  // too big for this task's stack
+    m->has_light = true;
+    m->light = 0x00ACC1;
+    strlcpy(m->title, "Self test", sizeof(m->title));
+    strlcpy(m->text, "This message was added on the device.", sizeof(m->text));
+    strlcpy(m->from, "Watcher", sizeof(m->from));
+    messages_add(m, "none");
+    free(m);
+    wait_ms(1500);
+    char choices[2][ASK_CHOICE_LEN] = { "Yes", "No" };
+    ask_show("Did the banner show?", choices, 2, "none");
+    wait_ms(1000);
+    app_manager_inject(INPUT_CLICK);
+    ESP_LOGI(TAG, "Self test: question answer %d (0 expected)", ask_wait(3000));
+    app_manager_open(0);
+    wait_ms(1500);
+
+    ESP_LOGI(TAG, "Self test: camera, take a photo");
+    app_manager_open(2);
+    wait_ms(3000);
+    app_manager_inject(INPUT_CLICK);
+    wait_ms(2000);
+    ESP_LOGI(TAG, "Self test: photos, delete the photo just taken from the hold menu");
+    app_manager_open(3);
+    wait_ms(1500);
+    app_manager_inject(INPUT_LONG_PRESS);
+    wait_ms(500);
+    app_manager_inject(INPUT_ROTATE_RIGHT);  // from Cancel to Delete photo
+    wait_ms(300);
+    app_manager_inject(INPUT_CLICK);
+    wait_ms(1500);
+    ESP_LOGI(TAG, "Self test: settings, scroll through the rows");
+    app_manager_open(5);
+    for (int i = 0; i < 6; i++) {
+        wait_ms(300);
+        app_manager_inject(INPUT_ROTATE_RIGHT);
+    }
+    wait_ms(1000);
+    ESP_LOGI(TAG, "Self test: sounds, play the sweep and then a chime");
+    app_manager_open(4);
+    wait_ms(500);
+    app_manager_inject(INPUT_CLICK);
+    wait_ms(9500);  // the sweep is 8 s, a click while playing would stop it
+    for (int i = 0; i < 4; i++) {
+        app_manager_inject(INPUT_ROTATE_RIGHT);
+    }
+    wait_ms(300);
+    app_manager_inject(INPUT_CLICK);
+    wait_ms(2000);
+    ESP_LOGI(TAG, "Self test: done, back to home");
+    app_manager_go_home();
+}
+
+static void voice_test(void)
+{
+    for (int i = 0; i < 120 && (!net_connected() || settings_listener_age() < 0); i++) {
+        wait_ms(500);  // Wi-Fi, then a check in from `watcher listen` (every 30 s)
+    }
+    ESP_LOGI(TAG, "Voice test: holding the knob for 6 s, speak now");
+    app_manager_open(0);
+    wait_ms(1000);
+    app_manager_inject(INPUT_PRESS_DOWN);
+    wait_ms(6000);
+    app_manager_inject(INPUT_PRESS_UP);
+    ESP_LOGI(TAG, "Voice test: released");
+}
+
+static void radio_test(void)
+{
+    for (int i = 0; i < 60 && !net_connected(); i++) {
+        wait_ms(500);
+    }
+    app_manager_open(5);
+    for (int station = 0; station < radio_station_count; station++) {
+        ESP_LOGI(TAG, "Radio test: %s for 10 s", radio_stations[station].name);
+        radio_play(station);
+        for (int t = 0; t < 10; t++) {
+            wait_ms(1000);
+            char title[128];
+            radio_title(title, sizeof(title));
+            ESP_LOGI(TAG, "Radio test: %d s, state %d, title \"%s\"", t + 1, radio_state(), title);
+        }
+    }
+    ESP_LOGI(TAG, "Radio test: C89.5 again, turn the volume, click, then double click home");
+    radio_play(2);
+    wait_ms(6000);
+    for (int i = 0; i < 4; i++) {
+        app_manager_inject(INPUT_ROTATE_RIGHT);
+        wait_ms(300);
+    }
+    for (int i = 0; i < 4; i++) {
+        app_manager_inject(INPUT_ROTATE_LEFT);
+        wait_ms(300);
+    }
+    app_manager_inject(INPUT_CLICK);  // stop
+    wait_ms(1500);
+    app_manager_inject(INPUT_DOUBLE_CLICK);
+    wait_ms(1500);
+    ESP_LOGI(TAG, "Radio test: home screen is %s", app_manager_active() == NULL ? "showing" : "NOT showing");
+    radio_stop();
+    ESP_LOGI(TAG, "Radio test: stopped");
+}
+
+bool sdcard_ok = false;
+
+void *lv_psram_pool_alloc(size_t size)
+{
+    void *p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+    assert(p != NULL);
+    return p;
+}
+
+// Like bsp_lvgl_init(), but with small drawing buffers in DMA capable internal
+// RAM. The BSP default draws the whole screen into PSRAM, which the SPI DMA
+// cannot read, so every transfer needs a bounce buffer from internal RAM. With
+// Wi-Fi and the microphone running there is not always one to be had, a
+// transfer fails, and the UI freezes waiting for it.
+#define DRAW_ROWS (24)  // 412 x 24 x 2 bytes fits one LCD transfer (412*412*2/16)
+
+static lv_disp_t *display_init(void)
+{
+    bsp_display_cfg_t cfg = {
+        .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
+        .buffer_size = DRV_LCD_H_RES * DRAW_ROWS,
+        .double_buffer = true,
+        .flags = { .buff_dma = true, .buff_spiram = false },
+    };
+    cfg.lvgl_port_cfg.task_priority = CONFIG_LVGL_PORT_TASK_PRIORITY;
+    cfg.lvgl_port_cfg.task_affinity = CONFIG_LVGL_PORT_TASK_AFFINITY;
+    cfg.lvgl_port_cfg.task_stack = CONFIG_LVGL_PORT_TASK_STACK_SIZE;
+    cfg.lvgl_port_cfg.task_max_sleep_ms = CONFIG_LVGL_PORT_TASK_MAX_SLEEP_MS;
+    cfg.lvgl_port_cfg.timer_period_ms = CONFIG_LVGL_PORT_TIMER_PERIOD_MS;
+    return bsp_lvgl_init_with_cfg(&cfg);
+}
+
+static void log_memory(const char *when)
+{
+    ESP_LOGI(TAG, "Memory %s: internal %u free (DMA block %u), PSRAM %u free", when,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
+
 static esp_afe_sr_iface_t *afe_handle = NULL;
 static esp_afe_sr_data_t *afe_data = NULL;
 static volatile int task_flag = 0;
-
-static void btn_handler(void *button_handle, void *usr_data)
-{
-    int button_pressed = (int)usr_data;
-    xQueueSend(audio_button_q, &button_pressed, 0);
-}
-
-static void audio_task(void *arg)
-{
-    bsp_codec_init();
-    bsp_codec_volume_set(DEFAULT_VOLUME, NULL);
-
-    /* Pointer to a file that is going to be played */
-    const char recording_filename[] = "/sdcard/rec.wav";
-    const char mp3_filename[] = "/sdcard/Canon.wav";
-    const char *play_filename = recording_filename;
-    int btn_index = 0;
-    int16_t *wav_bytes = heap_caps_malloc(BUFFER_SIZE, MALLOC_CAP_DEFAULT);
-    assert(wav_bytes != NULL);
-
-    while (1)
-    {
-        if (xQueueReceive(audio_button_q, &btn_index, portMAX_DELAY) == pdTRUE)
-        {
-            FILE *record_file = fopen(recording_filename, "wb");
-            assert(record_file != NULL);
-            dumb_wav_header_t wav_header = { .bits_per_sample = 16, .data_size = RECORDING_LENGTH * BUFFER_SIZE, .num_channels = SAMPLE_CHANNELS, .sample_rate = SAMPLE_RATE };
-            uint32_t data_size = sizeof(dumb_wav_header_t) + wav_header.data_size - 4;
-            memcpy(&wav_header.ignore_0[0], "RIFF", 4);
-            memcpy(&wav_header.ignore_0[4], &data_size, 4);
-            memcpy(&wav_header.ignore_0[8], "WAVEfmt ", 8);
-            if (fwrite((void *)&wav_header, 1, sizeof(dumb_wav_header_t), record_file) != sizeof(dumb_wav_header_t))
-            {
-                ESP_LOGW(TAG, "Error in writing to file");
-                continue;
-            }
-            setvbuf(record_file, NULL, _IOFBF, BUFFER_SIZE);
-
-            ESP_LOGI(TAG, "\nRecording start\n");
-            bsp_codec_set_fs(SAMPLE_RATE, 16, 2);
-            size_t bytes_written = 0;
-            while (bytes_written < RECORDING_LENGTH * BUFFER_SIZE)
-            {
-                size_t data_written = 0;
-                ESP_ERROR_CHECK(bsp_i2s_read(wav_bytes, BUFFER_SIZE, &data_written, 0));
-                bytes_written += fwrite(wav_bytes, 1, BUFFER_SIZE, record_file);
-            }
-            bsp_codec_dev_stop();
-            ESP_LOGI(TAG, "Recording stop, length: %i bytes", bytes_written);
-            fclose(record_file);
-
-            vTaskDelay(1000 / portTICK_PERIOD_MS);
-
-            FILE *play_file = fopen(play_filename, "rb");
-            assert(play_file != NULL);
-            if (fread((void *)&wav_header, 1, sizeof(wav_header), play_file) != sizeof(wav_header))
-            {
-                ESP_LOGW(TAG, "Error in reading file");
-                break;
-            }
-
-            ESP_LOGI(TAG, "\nPlaying start\n");
-            bsp_codec_set_fs(wav_header.sample_rate, wav_header.bits_per_sample, wav_header.num_channels);
-            size_t bytes_send_to_i2s = 0;
-            while (bytes_send_to_i2s < wav_header.data_size)
-            {
-                size_t bytes_read = fread(wav_bytes, 1, BUFFER_SIZE, play_file);
-                ESP_ERROR_CHECK(bsp_i2s_write(wav_bytes, bytes_read, &bytes_read, 0));
-                bytes_send_to_i2s += bytes_read;
-            }
-            bsp_codec_dev_stop();
-            ESP_LOGI(TAG, "Playing stop, length: %i bytes", bytes_send_to_i2s);
-            fclose(play_file);
-        }
-    }
-    free(wav_bytes);
-}
-
-static void audio_init(void)
-{
-    // bsp_spiffs_init_default();
-    bsp_sdcard_init_default();
-    // bsp_lvgl_init();
-    audio_button_q = xQueueCreate(10, sizeof(int));
-    assert(audio_button_q != NULL);
-    BaseType_t ret = xTaskCreate(audio_task, "audio_task", 4096, NULL, 6, NULL);
-    assert(ret == pdPASS);
-
-    /* Init audio buttons */
-    const static button_config_t btn_config = {
-        .type = BUTTON_TYPE_CUSTOM,
-        .long_press_time = 1000,
-        .short_press_time = 200,
-        .custom_button_config = {
-            .active_level = 0,
-            .button_custom_init = bsp_knob_btn_init,
-            .button_custom_deinit = bsp_knob_btn_deinit,
-            .button_custom_get_key_value = bsp_knob_btn_get_key_value,
-        },
-    };
-    button_handle_t btns = iot_button_create(&btn_config);
-    iot_button_register_cb(btns, BUTTON_PRESS_DOWN, btn_handler, (void *)0);
-    // lv_demo_widgets();
-    // lv_demo_stress();
-}
 
 void feed_Task(void *arg)
 {
     esp_afe_sr_data_t *afe_data = arg;
     int audio_chunksize = afe_handle->get_feed_chunksize(afe_data);
-    int nch = afe_handle->get_channel_num(afe_data);
     int feed_channel = bsp_get_feed_channel();
     // assert(nch<feed_channel);
     int16_t *i2s_buff = malloc(audio_chunksize * sizeof(int16_t) * feed_channel);
@@ -201,7 +257,7 @@ void detect_Task(void *arg)
     vTaskDelete(NULL);
 }
 
-static void wakeup_init(void)
+static void __attribute__((unused)) wakeup_init(void)
 {
     ESP_ERROR_CHECK(bsp_codec_init());
     srmodel_list_t *models = esp_srmodel_init("model");
@@ -253,9 +309,48 @@ static void wakeup_init(void)
 
 void app_main(void)
 {
-    // this will prepare a task to recording and playing audio file in sdcard
-    audio_init();
+    // The SD card shares an SPI bus with the Himax AI chip (the camera).
+    // Creating the Himax client first sets up both chip selects, so the Himax
+    // stays off the bus while the SD card is mounted. The SD card also has to
+    // be mounted before the display starts, as in the factory firmware.
+    bsp_io_expander_init();
+    bsp_sscma_client_init();
 
-    // this will init wakeup engine and start a task to detect wakeword
-    // wakeup_init();
+    sdcard_ok = bsp_sdcard_is_inserted() && bsp_sdcard_init_default() == ESP_OK;
+    if (sdcard_ok) {
+        struct stat st;
+        if (stat(PHOTOS_DIR, &st) != 0 && mkdir(PHOTOS_DIR, 0775) != 0) {
+            ESP_LOGE(TAG, "Could not create %s, the SD card may not be writable", PHOTOS_DIR);
+        }
+    } else {
+        ESP_LOGW(TAG, "No SD card, recordings and photos will not be saved");
+    }
+
+    lv_disp_t *disp = display_init();
+    assert(disp != NULL);
+    settings_load();  // needs the SD card and the display
+
+    ESP_ERROR_CHECK(bsp_codec_init());  // shared by the recorder and sounds apps
+    recorder_init();
+    camera_init();
+    sounds_init();
+    voice_init();
+    radio_init();
+
+    messages_init();
+
+    static const app_t *const apps[] = { &app_messages, &app_recorder, &app_camera, &app_photos, &app_sounds, &app_radio, &app_settings };
+    app_manager_start(apps, sizeof(apps) / sizeof(apps[0]));
+
+    net_start();  // Wi-Fi and the API, if 'make wifi' has been run
+    log_memory("after startup");
+    if (SELF_TEST == 1) {
+        self_test();
+    } else if (SELF_TEST == 2) {
+        voice_test();
+    } else if (SELF_TEST == 3) {
+        radio_test();
+    }
+
+    (void)wakeup_init;  // see the note at the top of this file
 }

@@ -5,3 +5,7 @@ dependencies:
     override_path: "../../../components/sensecap-watcher"
 
   espressif/esp-sr: "1.7.1"
+  esp_jpeg_simd:
+    override_path: "../../../components/esp_jpeg_simd"
+  espressif/mdns: "^1.2.0"
+  espressif/esp_audio_codec: "^2.0.0"

@@ -1,0 +1,40 @@
+#!/bin/bash
+# Transcribes audio with whisper.cpp, entirely on this Mac.
+#
+#   tools/transcribe REC00007.WAV
+#   tools/transcribe /Volumes/SDCARD/rec        # every WAV in a folder
+#
+# Needs: brew install whisper-cpp, and a model (see MESSAGES.md). Set
+# WHISPER_MODEL to use another one, for example ggml-small.en.bin.
+set -euo pipefail
+
+model="${WHISPER_MODEL:-$HOME/.local/share/whisper/ggml-base.en.bin}"
+command -v whisper-cli >/dev/null || { echo "whisper-cli not found. Run: brew install whisper-cpp" >&2; exit 1; }
+[ -f "$model" ] || { echo "No model at $model (see MESSAGES.md)" >&2; exit 1; }
+[ $# -gt 0 ] || { echo "usage: transcribe FILE_OR_FOLDER..." >&2; exit 1; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+transcribe_one() {
+    local f="$1" in="$1"
+    # whisper wants 16 kHz mono. The Watcher's recordings already are, anything
+    # else is converted (afconvert is part of macOS).
+    if ! file "$f" | grep -q '16000 Hz' || ! file "$f" | grep -q -i 'mono'; then
+        in="$tmp/in.wav"
+        afconvert -f WAVE -d LEI16@16000 -c 1 "$f" "$in"
+    fi
+    local text
+    text=$(whisper-cli -m "$model" -f "$in" -nt -np 2>/dev/null | sed -e 's/^[[:space:]]*//' -e '/^$/d')
+    printf '%s\n  %s\n' "$(basename "$f")" "${text:-(nothing heard)}"
+}
+
+for arg in "$@"; do
+    if [ -d "$arg" ]; then
+        find "$arg" -maxdepth 1 -type f \( -iname '*.wav' -o -iname '*.m4a' -o -iname '*.mp3' \) | sort | while read -r f; do
+            transcribe_one "$f"
+        done
+    else
+        transcribe_one "$arg"
+    fi
+done

@@ -1,5 +1,21 @@
 idf_component_register(
     SRCS
         "speech_recognize.c"
+        "app_manager.c"
+        "app_recorder.c"
+        "app_camera.c"
+        "app_photos.c"
+        "app_sounds.c"
+        "app_messages.c"
+        "app_settings.c"
+        "settings.c"
+        "voice.c"
+        "radio.c"
+        "app_radio.c"
+        "api.c"
+        "net.c"
+        "audio_fx.c"
+        "jpeg_util.c"
+        "icons.c"
     INCLUDE_DIRS
         "")

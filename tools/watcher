@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""Send messages and questions to a SenseCAP Watcher.
+
+  watcher send "Front door" "Motion detected" --image snap.jpg --sound alarm --light ff0000
+  watcher send "Build finished" --from CI
+  watcher send "Doorbell" --audio chime.mp3
+  watcher say "Your build finished, all tests passed"    # text to speech, macOS
+  watcher ask "Deploy to staging?" Yes No        # prints the answer, exit 0 if answered
+  watcher status
+  watcher listen                                 # hold to talk on the Watcher, text comes here
+  watcher listen --command "claude -p"           # ...and the answer goes back to the Watcher
+
+Settings come from the environment or ~/.config/watcher/env (written by
+`make wifi`): WATCHER_HOST (default watcher.local) and WATCHER_TOKEN.
+Needs Python 3 and curl, nothing else.
+"""
+
+import argparse
+import base64
+import datetime
+import http.server
+import json
+import re
+import signal
+import socket
+import threading
+import time
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+SOUNDS = ["none", "notification", "chime", "success", "error", "timer done",
+          "alarm", "start listening", "stop listening", "low battery"]
+
+
+def load_settings():
+    settings = {"WATCHER_HOST": "watcher.local", "WATCHER_TOKEN": ""}
+    path = os.path.expanduser("~/.config/watcher/env")
+    if os.path.exists(path):
+        with open(path) as f:
+            for line in f:
+                key, sep, value = line.strip().partition("=")
+                if sep and key in settings:
+                    settings[key] = value
+    for key in settings:
+        settings[key] = os.environ.get(key, settings[key])
+    if not settings["WATCHER_TOKEN"]:
+        give_up("No token. Run 'make wifi', or set WATCHER_TOKEN.")
+    return settings
+
+
+BEST_EFFORT = False
+
+
+def give_up(message):
+    if BEST_EFFORT:
+        print(message, file=sys.stderr)
+        sys.exit(0)
+    sys.exit(message)
+
+
+def request(settings, method, path, body=None, content_type="application/json", timeout=10):
+    # Requests go through the system curl for two reasons. On macOS, Local
+    # Network privacy blocks programs like Homebrew's Python from reaching
+    # devices on the LAN, but lets Apple's own curl through. And -4 skips the
+    # IPv6 lookup that makes "watcher.local" take five seconds to resolve.
+    url = f"http://{settings['WATCHER_HOST']}{path}"
+    with tempfile.NamedTemporaryFile("w", prefix="watcher-", delete=False) as cfg:
+        os.chmod(cfg.name, 0o600)  # the token never shows up in the process list
+        cfg.write(f'header = "Authorization: Bearer {settings["WATCHER_TOKEN"]}"\n')
+        if body is not None:
+            cfg.write(f'header = "Content-Type: {content_type}"\n')
+    cmd = ["curl", "-4", "-sS", "-X", method, "-m", str(timeout), "-K", cfg.name,
+           "-w", "\n%{http_code}", url]
+    if body is not None:
+        cmd += ["--data-binary", "@-"]
+    try:
+        out = subprocess.run(cmd, input=body, capture_output=True, timeout=timeout + 5)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        give_up(f"Could not reach the Watcher at {settings['WATCHER_HOST']}: {e}")
+    finally:
+        os.unlink(cfg.name)
+    text, _, code = out.stdout.decode(errors="replace").rpartition("\n")
+    if out.returncode != 0 or not code.isdigit() or code == "000":
+        reason = out.stderr.decode(errors="replace").strip() or f"curl exited {out.returncode}"
+        give_up(f"Could not reach the Watcher at {settings['WATCHER_HOST']}: {reason}")
+    if code != "200":
+        give_up(f"Watcher said {code}: {text}")
+    return json.loads(text or "{}")
+
+
+def is_pcm16_wav(data):
+    """True for an uncompressed 16 bit WAV, which the Watcher plays as is."""
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return False
+    pos = 12
+    while pos + 8 <= len(data):
+        cid, size = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
+        if cid == b"fmt ":
+            fmt = data[pos + 8:pos + 8 + size]
+            return int.from_bytes(fmt[0:2], "little") in (1, 0xFFFE) and int.from_bytes(fmt[14:16], "little") == 16
+        pos += 8 + size + (size & 1)
+    return False
+
+
+def load_audio(path):
+    """A WAV the Watcher can play: as is, or converted with macOS afconvert."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if is_pcm16_wav(data):
+        return data
+    if not shutil.which("afconvert"):
+        give_up(f"{path} is not a 16 bit WAV, and afconvert (macOS) is not here to convert it")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "audio.wav")
+        r = subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", path, out],
+                           capture_output=True)
+        if r.returncode != 0:
+            give_up(f"Could not convert {path}: {r.stderr.decode(errors='replace').strip()}")
+        with open(out, "rb") as f:
+            return f.read()
+
+
+def send_message(settings, fields, image=None, audio=None, timeout=10):
+    if image and audio:
+        # Two attachments only fit in JSON.
+        body = dict(fields, image=base64.b64encode(image).decode(), audio=base64.b64encode(audio).decode())
+        return request(settings, "POST", "/message", json.dumps(body).encode(), timeout=timeout)
+    if image or audio:
+        # One attachment goes as the raw body, a third smaller than base64.
+        query = urllib.parse.urlencode(fields)
+        kind = "image/jpeg" if image else "audio/wav"
+        return request(settings, "POST", f"/message?{query}", image or audio, kind, timeout)
+    return request(settings, "POST", "/message", json.dumps(fields).encode(), timeout=timeout)
+
+
+def prepare_image(src, max_px=600):
+    """A small JPEG for the Watcher from a file or an http(s) URL, any format
+    macOS can read (JPEG, PNG, HEIC, GIF, WebP...). Returns None if it cannot."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = src
+        if re.match(r"https?://", src):
+            path = os.path.join(tmp, "download")
+            url = src
+            for _ in range(2):  # the link, then the picture a web page points to
+                r = subprocess.run(["curl", "-sSL", "--fail", "-m", "30", "--max-filesize", "25000000",
+                                    "-A", "Mozilla/5.0 (Macintosh) watcher", "-o", path, url],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    print(f"  (could not download {url}: {r.stderr.strip()})", file=sys.stderr)
+                    return None
+                with open(path, "rb") as f:
+                    head = f.read(400000)
+                if not re.search(rb"<(!doctype html|html|head)", head[:2000], flags=re.I):
+                    break
+                # A web page: use the picture it declares for link previews.
+                m = (re.search(rb'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]*content=["\']([^"\']+)', head, re.I)
+                     or re.search(rb'<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:property|name)=["\'](?:og:image|twitter:image)', head, re.I))
+                if not m:
+                    print(f"  ({url} is a web page with no main picture)", file=sys.stderr)
+                    return None
+                url = urllib.parse.urljoin(url, m.group(1).decode(errors="replace").replace("&amp;", "&"))
+        elif not os.path.isfile(path):
+            print(f"  (no such picture: {src})", file=sys.stderr)
+            return None
+        if shutil.which("sips"):
+            out = os.path.join(tmp, "small.jpg")
+            r = subprocess.run(["sips", "-Z", str(max_px), "-s", "format", "jpeg", "-s", "formatOptions", "75",
+                                path, "--out", out], capture_output=True, text=True)
+            if r.returncode == 0 and os.path.exists(out):
+                path = out
+        with open(path, "rb") as f:
+            data = f.read()
+    if data[:2] != b"\xff\xd8":
+        print(f"  ({src} is not a picture the Watcher can show)", file=sys.stderr)
+        return None
+    return data
+
+
+def cmd_send(args, settings):
+    fields = {k: v for k, v in {
+        "title": args.title, "text": args.text, "from": args.sender,
+        "sound": args.sound, "light": args.light,
+    }.items() if v}
+    image = audio = None
+    if args.image:
+        image = prepare_image(args.image)
+        if image is None:
+            give_up(f"Could not use {args.image} as a picture")
+    if args.audio:
+        audio = load_audio(args.audio)
+    result = send_message(settings, fields, image, audio, args.timeout)
+    print(f"sent, id {result.get('id')}")
+
+
+def cmd_say(args, settings):
+    if not shutil.which("say"):
+        give_up("'say' is macOS only. Make a WAV some other way and use: watcher send TITLE --audio FILE")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "say.wav")
+        cmd = ["say", "-o", out, "--file-format=WAVE", "--data-format=LEI16@16000"]
+        if args.voice:
+            cmd += ["-v", args.voice]
+        r = subprocess.run(cmd + [args.text], capture_output=True)
+        if r.returncode != 0:
+            give_up(f"say failed: {r.stderr.decode(errors='replace').strip()}")
+        with open(out, "rb") as f:
+            audio = f.read()
+    fields = {k: v for k, v in {
+        "title": args.title, "text": args.text, "from": args.sender, "light": args.light,
+    }.items() if v}
+    result = send_message(settings, fields, audio=audio, timeout=args.timeout)
+    print(f"said, id {result.get('id')} ({len(audio) // 32000} s)")
+
+
+def cmd_ask(args, settings):
+    body = {"question": args.question, "choices": args.choices, "timeout": args.timeout}
+    if args.sound:
+        body["sound"] = args.sound
+    result = request(settings, "POST", "/ask", json.dumps(body).encode(), timeout=args.timeout + 15)
+    if result.get("answer") is None:
+        print(result.get("reason", "no answer"), file=sys.stderr)
+        sys.exit(1)
+    print(result["answer"])
+
+
+def cmd_status(args, settings):
+    print(json.dumps(request(settings, "GET", "/status"), indent=2))
+
+
+
+# ---------- chat with Claude (watcher listen --chat) ----------
+
+CHAT_PROMPT = """You are chatting with the user through the SenseCAP Watcher, a small device with a \
+round screen and a speaker. They hold a knob and speak, and speech to text turns it into the \
+words you get, so expect the odd wrong word and go with the most likely meaning. Your reply is \
+read aloud by text to speech and shown on the small screen.
+
+Talk like a friend in a quick conversation: one to three short sentences, plain spoken words. \
+No markdown, lists, headings, code, links or emoji, since none of it can be spoken. If they ask \
+for something long, give the gist and offer more. If you ran commands or changed files, say \
+what you did in a few words. If something is unclear, ask one short question.
+
+You can also show them a picture on the screen. When a picture would really help (they ask to see \
+something, or a diagram or photo says it better), add a last line on its own:
+SHOW: <an https link, or the full path of an image file on this computer>
+The link can go straight to an image, or to a web page whose main picture shows it: the page's \
+preview picture is used. A Wikipedia article link is usually the quickest good choice, for example \
+https://en.wikipedia.org/wiki/Giant_Pacific_octopus. Only search the web if you do not know a \
+page. There is no need to open the link to check it: it is checked for you, and a bad link just \
+means no picture. Do not mention the link in what you say."""
+
+
+def clean_for_speech(text):
+    """Strips markdown that would be read aloud or shown as symbols."""
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+    text = re.sub(r"\*\*|__|\*|^#+\s*|^\s*[-*]\s+", "", text, flags=re.M)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def speak_to_wav(text, voice=None, rate=185):
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "reply.wav")
+        cmd = ["say", "-o", out, "--file-format=WAVE", "--data-format=LEI16@16000", "-r", str(rate)]
+        if voice:
+            cmd += ["-v", voice]
+        if subprocess.run(cmd + [text], capture_output=True).returncode != 0:
+            return None
+        with open(out, "rb") as f:
+            return f.read()
+
+
+class Chat:
+    def __init__(self, args, settings):
+        self.args = args
+        self.settings = settings
+        self.lock = threading.Lock()
+        self.dir = os.path.expanduser(args.chat_dir)
+        self.log = os.path.expanduser(args.chat_log)
+        os.makedirs(self.dir, exist_ok=True)
+        os.makedirs(os.path.dirname(self.log), exist_ok=True)
+
+    def history(self):
+        try:
+            with open(self.log) as f:
+                return "".join(f.readlines()[-self.args.context_lines:])
+        except FileNotFoundError:
+            return ""
+
+    def remember(self, who, text):
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        with open(self.log, "a") as f:
+            f.write(f"[{stamp}] {who}: {text}\n")
+
+    def reply(self, heard):
+        with self.lock:  # one at a time, so the log stays in order
+            history = self.history()
+            prompt = (f"The conversation so far:\n{history}\n" if history else "") + f"They just said: {heard}"
+            self.remember("You", heard)
+            cmd = ["claude", "-p", "--model", self.args.model, "--effort", self.args.effort,
+                   "--no-session-persistence", "--append-system-prompt", CHAT_PROMPT]
+            if self.args.yolo:
+                cmd.append("--dangerously-skip-permissions")
+            else:
+                # Read only tools, so it can look things up and find real pictures.
+                cmd += ["--allowedTools", "WebSearch", "WebFetch"]
+            t0 = time.time()
+            picture = None
+            try:
+                r = subprocess.run(cmd, cwd=self.dir, input=prompt, capture_output=True, text=True,
+                                   timeout=self.args.command_timeout)
+                out = r.stdout
+                shows = re.findall(r"^\s*SHOW:\s*(\S+)\s*$", out, flags=re.M)
+                out = re.sub(r"^\s*SHOW:.*$", "", out, flags=re.M)
+                if shows:
+                    picture = prepare_image(shows[-1])
+                    print(f"  picture: {shows[-1]} ({'shown' if picture else 'could not be used'})")
+                answer = clean_for_speech(out) or ("Here it is." if picture else "Sorry, I did not get an answer back.")
+                if r.returncode != 0:
+                    print(f"  claude exited {r.returncode}: {r.stderr.strip()[:300]}")
+            except subprocess.TimeoutExpired:
+                answer = f"Sorry, that took longer than {self.args.command_timeout} seconds, so I stopped."
+            answer = answer[:1990]
+            self.remember("Claude", answer + (" [showed a picture]" if picture else ""))
+            print(f"  Claude ({time.time() - t0:.1f} s): {answer}")
+
+            wav = speak_to_wav(answer, self.args.voice, self.args.rate)
+            body = {"text": answer, "from": "Claude", "sound": "chime", "autoplay": False}
+            if wav:
+                body["audio"] = base64.b64encode(wav).decode()
+            if picture:
+                body["image"] = base64.b64encode(picture).decode()
+            try:
+                request(self.settings, "POST", "/message", json.dumps(body).encode(), timeout=20)
+            except SystemExit as e:
+                print(f"  (could not send the reply to the Watcher: {e})")
+
+
+# ---------- watcher listen ----------
+
+WHISPER_MODEL = os.path.expanduser("~/.local/share/whisper/ggml-base.en.bin")
+
+
+def lan_address_towards(settings):
+    """This computer's address on the network the Watcher is on. Waits for the
+    Watcher if it is off or restarting."""
+    ip = None
+    waiting = False
+    while not ip:
+        try:
+            ip = request(settings, "GET", "/status").get("ip")
+        except SystemExit as e:  # request() gives up with SystemExit
+            if not waiting:
+                print(f"Waiting for the Watcher ({e})")
+                waiting = True
+            time.sleep(5)
+    route = subprocess.run(["route", "-n", "get", ip], capture_output=True, text=True).stdout
+    m = re.search(r"interface:\s*(\S+)", route)
+    if m:
+        addr = subprocess.run(["ipconfig", "getifaddr", m.group(1)], capture_output=True, text=True).stdout.strip()
+        if addr:
+            return addr
+    # Not macOS, or no route output: ask the OS which source address it would use.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((ip, 80))
+        return s.getsockname()[0]
+
+
+def transcribe(path, model):
+    out = subprocess.run(["whisper-cli", "-m", model, "-f", path, "-nt", "-np"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip() or "whisper-cli failed")
+    text = " ".join(line.strip() for line in out.stdout.splitlines() if line.strip())
+    # whisper marks silence and noise like [BLANK_AUDIO] or (wind blowing).
+    text = re.sub(r"\[[A-Z_ ]+\]|\((?:[a-z ]+)\)", "", text).strip()
+    return text
+
+
+def cmd_listen(args, settings):
+    sys.stdout.reconfigure(line_buffering=True)  # show each transcript as it comes, even when piped
+    if not shutil.which("whisper-cli"):
+        give_up("whisper-cli not found. Run: brew install whisper-cpp (see MESSAGES.md)")
+    model = os.path.expanduser(args.whisper_model)
+    if not os.path.exists(model):
+        give_up(f"No whisper model at {model} (see MESSAGES.md)")
+    save_dir = None if args.no_save else os.path.expanduser(args.save)
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
+    name = args.name or socket.gethostname().split(".")[0]
+    token = settings["WATCHER_TOKEN"]
+    chat = Chat(args, settings) if args.chat else None
+
+    def reply_later(text):
+        """Runs --command with the transcript and sends its output to the Watcher."""
+        try:
+            r = subprocess.run(args.command, shell=True, input=text, capture_output=True, text=True,
+                               timeout=args.command_timeout)
+            answer = (r.stdout.strip() or r.stderr.strip() or "(no output)")[:1990]
+        except subprocess.TimeoutExpired:
+            answer = f"(gave up after {args.command_timeout} s)"
+        print(f"  reply: {answer[:200]}")
+        request(settings, "POST", "/message",
+                json.dumps({"title": "", "text": answer, "from": name, "sound": "chime"}).encode(), timeout=20)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass  # keep the terminal for transcripts
+
+        def answer(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if self.path != "/voice":
+                return self.answer(404, {"error": "not found"})
+            if self.headers.get("Authorization") != f"Bearer {token}":
+                return self.answer(401, {"error": "missing or wrong token"})
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= 4 * 1024 * 1024:
+                return self.answer(413, {"error": "bad size"})
+            audio = self.rfile.read(n)
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(save_dir or tmp, f"{stamp}.wav")
+                with open(path, "wb") as f:
+                    f.write(audio)
+                t0 = time.time()
+                try:
+                    text = transcribe(path, model)
+                except Exception as e:  # noqa: BLE001, report anything to the Watcher
+                    print(f"[{stamp}] transcription failed: {e}")
+                    return self.answer(500, {"error": str(e)})
+            secs = (len(audio) - 44) / 32000
+            print(f"[{stamp}] {secs:.1f} s, transcribed in {time.time() - t0:.1f} s: {text or '(nothing heard)'}")
+            self.answer(200, {"text": text, "name": name})
+            if chat and text:
+                threading.Thread(target=chat.reply, args=(text,), daemon=True).start()
+            elif args.command and text:
+                threading.Thread(target=reply_later, args=(text,), daemon=True).start()
+
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
+    addr = lan_address_towards(settings)
+    url = f"http://{addr}:{args.port}/voice"
+
+    def check_in():
+        while True:
+            try:
+                request(settings, "POST", "/listener", json.dumps({"url": url}).encode())
+            except SystemExit as e:  # request() gives up with SystemExit, keep trying
+                print(f"(could not reach the Watcher to check in: {e})")
+            time.sleep(30)
+
+    threading.Thread(target=check_in, daemon=True).start()
+
+    def stop(*_):
+        print("\nStopping, telling the Watcher nothing is listening.")
+        try:
+            request(settings, "POST", "/listener", json.dumps({"url": ""}).encode(), timeout=5)
+        except SystemExit:
+            pass
+        os._exit(0)
+
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+    print(f"Listening on {url}. Hold the knob in Messages on the Watcher to talk. Ctrl+C to stop.")
+    if save_dir:
+        print(f"Recordings are kept in {save_dir}")
+    if chat:
+        mode = ("can run anything on this Mac (--yolo)" if args.yolo
+                else "can search and read the web, nothing else")
+        print(f"Chatting with Claude ({args.model}, {args.effort} effort) in {chat.dir}. It {mode}.")
+        print(f"The conversation is logged to {chat.log}")
+    server.serve_forever()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("send", help="show a message")
+    s.add_argument("title")
+    s.add_argument("text", nargs="?", default="")
+    s.add_argument("--from", dest="sender", help="who it is from, shown above the title")
+    s.add_argument("--image", help="a picture to show: a file or an http(s) URL, shrunk to fit")
+    s.add_argument("--audio", help="audio to play: a 16 bit WAV, or anything afconvert reads on macOS")
+    s.add_argument("--sound", help="one of: " + ", ".join(SOUNDS) + " (default notification)")
+    s.add_argument("--light", help="LED colour until read, like ff8800")
+    s.add_argument("--timeout", type=int, default=10, help="seconds to try (default 10)")
+    s.add_argument("--best-effort", action="store_true",
+                   help="never fail, for hooks that must not hold anything up")
+    s.set_defaults(run=cmd_send)
+
+    y = sub.add_parser("say", help="speak text on the Watcher (macOS text to speech)")
+    y.add_argument("text")
+    y.add_argument("--title", help="shown above the text")
+    y.add_argument("--from", dest="sender", default="Mac")
+    y.add_argument("--voice", help="a macOS voice, see: say -v '?'")
+    y.add_argument("--light", help="LED colour until read, like ff8800")
+    y.add_argument("--timeout", type=int, default=20)
+    y.add_argument("--best-effort", action="store_true")
+    y.set_defaults(run=cmd_say)
+
+    a = sub.add_parser("ask", help="ask a question and wait for the knob")
+    a.add_argument("question")
+    a.add_argument("choices", nargs="+", help="1 to 6 answers")
+    a.add_argument("--timeout", type=int, default=120, help="seconds to wait (default 120)")
+    a.add_argument("--sound", help="default chime")
+    a.set_defaults(run=cmd_ask)
+
+    li = sub.add_parser("listen", help="receive hold to talk from the Watcher and transcribe it")
+    li.add_argument("--port", type=int, default=8787)
+    li.add_argument("--whisper-model", default=WHISPER_MODEL, help="whisper.cpp model file")
+    li.add_argument("--save", default="~/Watcher/voice", help="where to keep recordings")
+    li.add_argument("--no-save", action="store_true", help="do not keep recordings")
+    li.add_argument("--name", help="shown on the Watcher (default this computer's name)")
+    li.add_argument("--command", help="run with each transcript on stdin, its output goes back to the Watcher")
+    li.add_argument("--command-timeout", type=int, default=300)
+    li.add_argument("--chat", action="store_true", help="talk with Claude: replies come back as text and voice")
+    li.add_argument("--model", dest="model", default="haiku", help="Claude model for --chat (default haiku, the fast one)")
+    li.add_argument("--effort", default="low", help="Claude effort for --chat (default low)")
+    li.add_argument("--yolo", action="store_true",
+                    help="let Claude run commands and edit files without asking (--dangerously-skip-permissions)")
+    li.add_argument("--chat-dir", default="~/Watcher/claude", help="the folder Claude works in")
+    li.add_argument("--chat-log", default="~/Watcher/chat.log", help="the conversation, one line per turn")
+    li.add_argument("--context-lines", type=int, default=40, help="how much of the log Claude sees each turn")
+    li.add_argument("--voice", help="macOS voice for replies, see: say -v '?'")
+    li.add_argument("--rate", type=int, default=185, help="speaking rate in words per minute")
+    li.set_defaults(run=cmd_listen)
+
+    st = sub.add_parser("status", help="battery, unread count and so on")
+    st.set_defaults(run=cmd_status)
+
+    args = p.parse_args()
+    global BEST_EFFORT
+    BEST_EFFORT = getattr(args, "best_effort", False)
+    args.run(args, load_settings())
+
+
+if __name__ == "__main__":
+    main()
