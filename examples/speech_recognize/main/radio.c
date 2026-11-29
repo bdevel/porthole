@@ -7,6 +7,7 @@
 // Starting or stopping bumps a generation number; both tasks notice and drop
 // what they were doing, so switching stations never mixes two streams.
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -20,6 +21,7 @@
 #include "esp_audio_dec_default.h"
 #include "esp_audio_simple_dec_default.h"
 #include "esp_audio_simple_dec.h"
+#include "esp_aac_dec.h"
 #include "sensecap-watcher.h"
 #include "settings.h"
 #include "radio.h"
@@ -33,6 +35,14 @@ const radio_station_t radio_stations[] = {
       "http://knkx-live-a.edge.audiocdn.com/6284_128k" },
     { "C89.5", "89.5 FM, dance, Seattle",
       "http://knhc-ice.streamguys1.com/live" },
+    { "Warm 106.9", "KRWM, adult contemporary",
+      "http://playerservices.streamtheworld.com/api/livestream-redirect/KRWMFM.mp3" },
+    { "Jack 96.5", "KJAQ, a bit of everything",
+      "http://stream.revma.ihrhls.com/zc7788" },
+    { "NW Newsradio", "KNWN, 1000 AM and 97.7 FM",
+      "http://playerservices.streamtheworld.com/api/livestream-redirect/KNWNAM.mp3" },
+    { "Seattle Sports", "KIRO, 710 AM",
+      "http://bonneville.cdnstream1.com/2642_64.mp3" },
 };
 const int radio_station_count = sizeof(radio_stations) / sizeof(radio_stations[0]);
 
@@ -119,6 +129,19 @@ static esp_err_t on_http_event(esp_http_client_event_t *e)
     return ESP_OK;
 }
 
+// Copies the value of key="value" (key includes the =") to out.
+static void quoted(const char *s, const char *key, char *out, size_t size)
+{
+    const char *v = strstr(s, key);
+    out[0] = '\0';
+    if (v) {
+        v += strlen(key);
+        const char *end = strstr(v, "\",");  // a quote on its own can be part of a title
+        size_t n = end ? (size_t)(end - v) : strcspn(v, "\"");
+        strlcpy(out, v, n + 1 < size ? n + 1 : size);
+    }
+}
+
 // Picks StreamTitle='...' out of an ICY metadata block.
 static void parse_metadata(const char *meta)
 {
@@ -133,6 +156,12 @@ static void parse_metadata(const char *meta)
     n = n < (int)sizeof(t) - 1 ? n : (int)sizeof(t) - 1;
     memcpy(t, p, n);
     t[n] = '\0';
+    if (strncmp(p, "title=\"", 7) == 0) {  // iHeart stations: title="Song",artist="Band",url=...
+        char song[60], artist[60];
+        quoted(p, "title=\"", song, sizeof(song));
+        quoted(p, "artist=\"", artist, sizeof(artist));
+        snprintf(t, sizeof(t), "%s%s%s", artist, artist[0] && song[0] ? " - " : "", song);
+    }
     taskENTER_CRITICAL(&title_lock);
     bool changed = strcmp(t, title) != 0;
     strlcpy(title, t, sizeof(title));
@@ -286,9 +315,13 @@ static void play_task(void *arg)
                 continue;
             }
             if (dec == NULL) {
-                esp_audio_simple_dec_cfg_t dcfg = {
-                    .dec_type = stream_aac ? ESP_AUDIO_SIMPLE_DEC_TYPE_AAC : ESP_AUDIO_SIMPLE_DEC_TYPE_MP3,
-                };
+                esp_aac_dec_cfg_t aac = ESP_AAC_DEC_CONFIG_DEFAULT();
+                aac.aac_plus_enable = true;  // most AAC stations are AAC+, which sounds muffled without this
+                esp_audio_simple_dec_cfg_t dcfg = { .dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_MP3 };
+                if (stream_aac) {
+                    dcfg = (esp_audio_simple_dec_cfg_t){ .dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_AAC,
+                                                         .dec_cfg = &aac, .cfg_size = sizeof(aac) };
+                }
                 if (esp_audio_simple_dec_open(&dcfg, &dec) != ESP_AUDIO_ERR_OK) {
                     ESP_LOGE(TAG, "Could not open the decoder");
                     dec = NULL;
@@ -376,6 +409,6 @@ void radio_init(void)
     sb = xStreamBufferCreateWithCaps(BUFFER_BYTES, 1, MALLOC_CAP_SPIRAM);
     assert(sb);
     BaseType_t ok = xTaskCreateWithCaps(net_task, "radio_net", 6144, NULL, 5, NULL, MALLOC_CAP_SPIRAM);
-    ok &= xTaskCreateWithCaps(play_task, "radio_play", 6144, NULL, 6, NULL, MALLOC_CAP_SPIRAM);
+    ok &= xTaskCreateWithCaps(play_task, "radio_play", 16 * 1024, NULL, 6, NULL, MALLOC_CAP_SPIRAM);
     assert(ok == pdPASS);
 }

@@ -29,7 +29,7 @@ IDF = cd $(EXAMPLE_DIR) && \
 ESPTOOL = "$(IDF_PYTHON_ENV_PATH)/bin/esptool.py" --chip esp32s3
 
 .DEFAULT_GOAL := help
-.PHONY: help doctor ports build flash monitor menuconfig clean fullclean backup-nvs wifi \
+.PHONY: help doctor ports build flash monitor menuconfig clean fullclean backup-nvs wifi timezone \
 	_need-env _need-example _need-port
 
 help:
@@ -43,6 +43,7 @@ help:
 	@echo "  clean        remove build output (fullclean removes the build folder)"
 	@echo "  backup-nvs   save the factory NVS partition to $(BACKUP_DIR)/"
 	@echo "  wifi         set the Wi-Fi network and API token (kept out of git)"
+	@echo "  timezone     give the Watcher this computer's time zone"
 	@echo ""
 	@echo "Settings (override with VAR=value):"
 	@echo "  EXAMPLE=$(EXAMPLE)"
@@ -93,6 +94,10 @@ backup-nvs: _need-env _need-port
 
 wifi: _need-example
 	@tools/set-wifi.sh $(EXAMPLE_DIR)
+	@tools/set-timezone.sh $(EXAMPLE_DIR)
+
+timezone: _need-example
+	@tools/set-timezone.sh $(EXAMPLE_DIR)
 
 _need-env:
 	@[ -f "$(IDF_PATH)/export.sh" ] || { echo "ESP-IDF not found at $(IDF_PATH). Set IDF_PATH or see SETUP.md."; exit 1; }

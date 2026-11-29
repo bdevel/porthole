@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "sensecap-watcher.h"
+#include "alarm.h"
 #include "app.h"
 #include "apps.h"
 #include "radio.h"
@@ -45,6 +46,7 @@ typedef struct {
     char name[NAME_LEN];
     int number;
     int seconds;
+    time_t when;     // from the file, not a real date if the clock was not set
 } recording_t;
 
 /* State shared with the audio task */
@@ -99,7 +101,9 @@ static void load_list(void)
         recording_t *r = &recs[rec_count++];
         strlcpy(r->name, e->d_name, sizeof(r->name));
         r->number = n;
-        r->seconds = stat(path, &st) == 0 ? (int)((st.st_size - 44) / BYTES_PER_SEC) : 0;
+        bool ok = stat(path, &st) == 0;
+        r->seconds = ok ? (int)((st.st_size - 44) / BYTES_PER_SEC) : 0;
+        r->when = ok ? st.st_mtime : 0;
         if (n >= next_number) {
             next_number = n + 1;
         }
@@ -123,7 +127,12 @@ static void draw_list(void)
             continue;
         }
         const recording_t *rec = &recs[i];
-        lv_label_set_text_fmt(row, "Recording %d    %d:%02d", rec->number, rec->seconds / 60, rec->seconds % 60);
+        char when[32];
+        if (clock_stamp(rec->when, false, when, sizeof(when))) {
+            lv_label_set_text_fmt(row, "%d   %s   %d:%02d", rec->number, when, rec->seconds / 60, rec->seconds % 60);
+        } else {
+            lv_label_set_text_fmt(row, "Recording %d   %d:%02d", rec->number, rec->seconds / 60, rec->seconds % 60);
+        }
     }
     if (rec_count == 0) {
         lv_label_set_text(rows[1], sdcard_ok ? "No recordings yet" : "No SD card, not saving");
@@ -283,6 +292,7 @@ static bool save_wav(const uint8_t *data, size_t len, recording_t *out)
     out->number = next_number;
     snprintf(out->name, sizeof(out->name), "REC%05d.WAV", out->number);
     out->seconds = (int)(len / BYTES_PER_SEC);
+    out->when = time(NULL);
     char path[48];
     snprintf(path, sizeof(path), REC_DIR "/%s", out->name);
     mkdir(REC_DIR, 0775);

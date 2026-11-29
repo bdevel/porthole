@@ -25,4 +25,12 @@ menu "Watcher"
         help
             The Watcher answers at http://<name>.local on your network.
 
+    config WATCHER_TZ
+        string "Time zone"
+        default "UTC0"
+        help
+            A POSIX time zone rule, with daylight saving, such as
+            "PST8PDT,M3.2.0,M11.1.0". `make timezone` copies the one this
+            computer uses.
+
 endmenu

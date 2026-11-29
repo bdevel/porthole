@@ -805,7 +805,9 @@ static void lvgl_port_task(void *arg)
             task_delay_ms = lv_timer_handler();
             lvgl_port_unlock();
         }
-        if ((task_delay_ms > lvgl_port_ctx.task_max_sleep_ms) || (1 == task_delay_ms))
+        // This used to also sleep for the maximum (500 ms) when the next timer was
+        // due in exactly 1 ms, which froze the screen for half a second at random.
+        if (task_delay_ms > lvgl_port_ctx.task_max_sleep_ms)
         {
             task_delay_ms = lvgl_port_ctx.task_max_sleep_ms;
         }

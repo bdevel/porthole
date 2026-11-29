@@ -1,17 +1,20 @@
-// Photos: browse the pictures the Camera app saved. Turn to flip through them,
-// click to hide or show the labels, hold for a menu (Delete photo, Cancel).
+// Photos: browse the pictures the Camera and Draw apps saved. Turn to flip through them,
+// click to show or hide the details, hold for a menu (Delete photo, Cancel).
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "sensecap-watcher.h"
+#include "alarm.h"
 #include "app.h"
 #include "apps.h"
 #include "jpeg_util.h"
+#include "menu.h"
 
 static const char *TAG = "photos";
 
@@ -23,15 +26,10 @@ static char (*names)[NAME_LEN];
 static int count, index_shown;
 static uint8_t *pixels;
 static lv_img_dsc_t dsc;
-static lv_obj_t *img, *counter, *message;
-static bool labels_hidden;
+static lv_obj_t *img, *details, *message;
 static lv_obj_t *screen;
 
-/* Hold menu */
-static const char *menu_items[] = { "Delete photo", "Cancel" };
-#define MENU_COUNT (2)
-static lv_obj_t *menu, *menu_rows[MENU_COUNT];
-static int menu_sel;
+static const char *const menu_items[] = { "Delete photo", "Cancel" };
 
 static int cmp_desc(const void *a, const void *b)
 {
@@ -56,6 +54,38 @@ static void load_list(void)
     qsort(names, count, NAME_LEN, cmp_desc);
 }
 
+bool photos_save(const void *jpg, size_t len, char name[PHOTO_NAME_LEN])
+{
+    int last = 0, n;
+    DIR *d = opendir(PHOTOS_DIR);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (sscanf(e->d_name, "IMG%5d.JPG", &n) == 1 && n > last) {
+                last = n;
+            }
+        }
+        closedir(d);
+    }
+    char path[48];
+    snprintf(name, PHOTO_NAME_LEN, "IMG%05u.JPG", (unsigned)(last + 1) % 100000);  // 8.3 name, long names are off
+    snprintf(path, sizeof(path), PHOTOS_DIR "/%s", name);
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) {
+        ESP_LOGE(TAG, "Could not create %s", path);
+        return false;
+    }
+    bool ok = fwrite(jpg, 1, len, f) == len;
+    ok = fclose(f) == 0 && ok;
+    if (!ok) {
+        ESP_LOGE(TAG, "Could not write %s", path);
+        unlink(path);
+        return false;
+    }
+    ESP_LOGI(TAG, "Saved %s (%u bytes)", path, (unsigned)len);
+    return true;
+}
+
 static void show_message(const char *text)
 {
     lv_label_set_text(message, text);
@@ -68,9 +98,12 @@ static void show(int i)
     char path[48];
     snprintf(path, sizeof(path), PHOTOS_DIR "/%s", names[i]);
 
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%d of %d", i + 1, count);
-    lv_label_set_text(counter, buf);
+    struct stat st;
+    char when[40];
+    bool known = stat(path, &st) == 0;
+    bool dated = known && clock_stamp(st.st_mtime, true, when, sizeof(when));
+    lv_label_set_text_fmt(details, "%d of %d\n%s%s%s\n%d KB", i + 1, count, names[i], dated ? "\n" : "",
+                          dated ? when : "", known ? (int)((st.st_size + 1023) / 1024) : 0);
 
     FILE *f = fopen(path, "rb");
     if (f == NULL) {
@@ -117,22 +150,22 @@ static void enter(lv_obj_t *scr)
         pixels = jpeg_alloc_pixels(PIXELS_MAX);
     }
     dsc = (lv_img_dsc_t){ .header.cf = LV_IMG_CF_TRUE_COLOR };
-    labels_hidden = false;
     screen = scr;
-    menu = NULL;
 
     img = lv_img_create(scr);
     lv_obj_center(img);
     lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
 
-    counter = lv_label_create(scr);
-    lv_label_set_text(counter, "");
-    lv_obj_set_style_bg_color(counter, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(counter, LV_OPA_60, 0);
-    lv_obj_set_style_pad_hor(counter, 12, 0);
-    lv_obj_set_style_pad_ver(counter, 6, 0);
-    lv_obj_set_style_radius(counter, 12, 0);
-    lv_obj_align(counter, LV_ALIGN_BOTTOM_MID, 0, -45);
+    details = lv_label_create(scr);
+    lv_label_set_text(details, "");
+    lv_obj_set_style_bg_color(details, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(details, LV_OPA_60, 0);
+    lv_obj_set_style_text_align(details, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_pad_hor(details, 12, 0);
+    lv_obj_set_style_pad_ver(details, 6, 0);
+    lv_obj_set_style_radius(details, 12, 0);
+    lv_obj_align(details, LV_ALIGN_BOTTOM_MID, 0, -45);
+    lv_obj_add_flag(details, LV_OBJ_FLAG_HIDDEN);  // until a click
 
     message = lv_label_create(scr);
     lv_obj_set_width(message, 280);
@@ -160,55 +193,6 @@ static void enter(lv_obj_t *scr)
     show(0);
 }
 
-static void menu_draw(void)
-{
-    for (int i = 0; i < MENU_COUNT; i++) {
-        bool on = i == menu_sel;
-        lv_obj_set_style_bg_opa(menu_rows[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_set_style_text_color(menu_rows[i], on ? lv_color_black() : COLOR_TEXT, 0);
-    }
-}
-
-static void menu_open(void)
-{
-    menu = lv_obj_create(screen);
-    lv_obj_remove_style_all(menu);
-    lv_obj_set_size(menu, 260, LV_SIZE_CONTENT);
-    lv_obj_center(menu);
-    lv_obj_set_style_bg_color(menu, lv_color_hex(0x1F2A30), 0);
-    lv_obj_set_style_bg_opa(menu, LV_OPA_90, 0);
-    lv_obj_set_style_radius(menu, 24, 0);
-    lv_obj_set_style_pad_all(menu, 14, 0);
-    lv_obj_set_style_pad_row(menu, 8, 0);
-    lv_obj_set_flex_flow(menu, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(menu, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_clear_flag(menu, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *t = lv_label_create(menu);
-    lv_label_set_text(t, names[index_shown]);
-    lv_obj_set_style_text_color(t, COLOR_DIM, 0);
-    for (int i = 0; i < MENU_COUNT; i++) {
-        lv_obj_t *r = lv_label_create(menu);
-        lv_label_set_text(r, menu_items[i]);
-        lv_obj_set_style_text_font(r, FONT_BODY, 0);
-        lv_obj_set_style_bg_color(r, i == 0 ? COLOR_RED : COLOR_TEXT, 0);
-        lv_obj_set_style_radius(r, 18, 0);
-        lv_obj_set_style_pad_hor(r, 20, 0);
-        lv_obj_set_style_pad_ver(r, 7, 0);
-        menu_rows[i] = r;
-    }
-    menu_sel = MENU_COUNT - 1;  // start on Cancel, deleting takes a deliberate turn
-    menu_draw();
-}
-
-static void menu_close(void)
-{
-    if (menu) {
-        lv_obj_del(menu);
-        menu = NULL;
-    }
-}
-
 static void delete_shown(void)
 {
     char path[48];
@@ -223,7 +207,7 @@ static void delete_shown(void)
     count--;
     if (count == 0) {
         lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(counter, "");
+        lv_obj_add_flag(details, LV_OBJ_FLAG_HIDDEN);
         show_message("No photos left.\nTake some with the Camera app.");
         return;
     }
@@ -235,16 +219,9 @@ static void on_input(input_event_t ev)
     if (count == 0) {
         return;
     }
-    if (menu) {
-        if (ev == INPUT_ROTATE_LEFT || ev == INPUT_ROTATE_RIGHT) {
-            menu_sel = (menu_sel + 1) % MENU_COUNT;
-            menu_draw();
-        } else if (ev == INPUT_CLICK) {
-            bool del = menu_sel == 0;
-            menu_close();
-            if (del) {
-                delete_shown();
-            }
+    if (menu_is_open()) {
+        if (menu_input(ev) == 0) {
+            delete_shown();
         }
         return;
     }
@@ -254,13 +231,13 @@ static void on_input(input_event_t ev)
     } else if (ev == INPUT_ROTATE_RIGHT && index_shown > 0) {
         show(index_shown - 1);
     } else if (ev == INPUT_LONG_PRESS) {
-        menu_open();
+        // Starts on Cancel, so deleting takes a deliberate turn.
+        menu_open(screen, names[index_shown], menu_items, 2, 1, 0);
     } else if (ev == INPUT_CLICK) {
-        labels_hidden = !labels_hidden;
-        if (labels_hidden) {
-            lv_obj_add_flag(counter, LV_OBJ_FLAG_HIDDEN);
+        if (lv_obj_has_flag(details, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_clear_flag(details, LV_OBJ_FLAG_HIDDEN);
         } else {
-            lv_obj_clear_flag(counter, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(details, LV_OBJ_FLAG_HIDDEN);
         }
     }
 }

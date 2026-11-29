@@ -151,6 +151,73 @@ void icon_draw(lv_draw_ctx_t *ctx, const lv_area_t *area, icon_t icon, lv_color_
         rect(ctx, lv_color_black(), dx + u * 30 / 100, top + u * 52 / 100, dx + u * 48 / 100, top + u * 70 / 100, LV_RADIUS_CIRCLE);
         break;
     }
+    case ICON_CLOCK: {
+        lv_coord_t bw = u * 88 / 100, bh = u * 52 / 100, t = u * 9 / 100;
+        rect(ctx, c, cx - bw, cy - bh, cx + bw, cy + bh, u * 18 / 100);                            // case
+        rect(ctx, lv_color_black(), cx - bw + t, cy - bh + t, cx + bw - t, cy + bh - t, u * 10 / 100);  // display
+        lv_coord_t h = u * 28 / 100, w = u * 24 / 100;
+        for (int side = -1; side <= 1; side += 2) {  // a 0 on each side of the colon
+            lv_coord_t x = cx + side * u * 42 / 100;
+            rect(ctx, c, x - w, cy - h, x + w, cy + h, t);
+            rect(ctx, lv_color_black(), x - w + t, cy - h + t, x + w - t, cy + h - t, 2);
+        }
+        rect(ctx, c, cx - t / 2, cy - h / 2 - t / 2, cx + t / 2, cy - h / 2 + t / 2, 2);
+        rect(ctx, c, cx - t / 2, cy + h / 2 - t / 2, cx + t / 2, cy + h / 2 + t / 2, 2);
+        break;
+    }
+    case ICON_DRAW: {
+        // A pencil pointing down to the left: body, tip, and the line below.
+        lv_point_t body[4] = {
+            { cx - u * 30 / 100, cy + u * 4 / 100 }, { cx + u * 42 / 100, cy - u * 68 / 100 },
+            { cx + u * 68 / 100, cy - u * 42 / 100 }, { cx - u * 4 / 100, cy + u * 30 / 100 },
+        };
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.bg_color = c;
+        d.bg_opa = LV_OPA_COVER;
+        lv_draw_polygon(ctx, &d, body, 4);
+        triangle(ctx, c, (lv_point_t){ cx - u * 36 / 100, cy + u * 12 / 100 },
+                 (lv_point_t){ cx - u * 12 / 100, cy + u * 36 / 100 },
+                 (lv_point_t){ cx - u * 52 / 100, cy + u * 52 / 100 });
+        rect(ctx, c, cx - u * 60 / 100, cy + u * 68 / 100, cx + u * 60 / 100, cy + u * 80 / 100, u * 6 / 100);
+        break;
+    }
+    case ICON_GAMES: {
+        lv_coord_t bw = u * 88 / 100, bh = u * 42 / 100;
+        rect(ctx, c, cx - bw, cy - bh, cx + bw, cy + bh, bh);                                // body
+        rect(ctx, c, cx - bw, cy, cx - bw + u * 46 / 100, cy + u * 66 / 100, u * 22 / 100);   // grips
+        rect(ctx, c, cx + bw - u * 46 / 100, cy, cx + bw, cy + u * 66 / 100, u * 22 / 100);
+        lv_coord_t px = cx - u * 44 / 100, arm = u * 22 / 100, t = u * 7 / 100;
+        rect(ctx, lv_color_black(), px - arm, cy - t, px + arm, cy + t, 3);                  // direction pad
+        rect(ctx, lv_color_black(), px - t, cy - arm, px + t, cy + arm, 3);
+        lv_coord_t r = u * 10 / 100, bx = cx + u * 46 / 100, off = u * 15 / 100;
+        rect(ctx, lv_color_black(), bx - off - r, cy + off - r, bx - off + r, cy + off + r, LV_RADIUS_CIRCLE);  // buttons
+        rect(ctx, lv_color_black(), bx + off - r, cy - off - r, bx + off + r, cy - off + r, LV_RADIUS_CIRCLE);
+        break;
+    }
+    case ICON_CAR: {
+        lv_coord_t bw = u * 88 / 100, floor = cy + u * 30 / 100;
+        rect(ctx, c, cx - u * 48 / 100, cy - u * 44 / 100, cx + u * 42 / 100, cy + u * 10 / 100, u * 22 / 100);  // cabin
+        rect(ctx, lv_color_black(), cx - u * 36 / 100, cy - u * 33 / 100, cx - u * 6 / 100, cy - u * 8 / 100, u * 8 / 100);  // windows
+        rect(ctx, lv_color_black(), cx + u * 3 / 100, cy - u * 33 / 100, cx + u * 30 / 100, cy - u * 8 / 100, u * 8 / 100);
+        rect(ctx, c, cx - bw, cy - u * 10 / 100, cx + bw, floor, u * 16 / 100);                                   // body
+        for (int side = -1; side <= 1; side += 2) {
+            lv_coord_t wx = cx + side * u * 50 / 100, r = u * 25 / 100;
+            rect(ctx, lv_color_black(), wx - r, floor - r, wx + r, floor + r, LV_RADIUS_CIRCLE);                  // wheels
+            r = u * 18 / 100;
+            rect(ctx, c, wx - r, floor - r, wx + r, floor + r, LV_RADIUS_CIRCLE);
+        }
+        break;
+    }
+    case ICON_PAW: {
+        rect(ctx, c, cx - u * 38 / 100, cy - u * 2 / 100, cx + u * 38 / 100, cy + u * 62 / 100, u * 32 / 100);  // pad
+        for (int side = -1; side <= 1; side += 2) {
+            lv_coord_t in = cx + side * u * 20 / 100, out = cx + side * u * 56 / 100, r = u * 13 / 100;
+            rect(ctx, c, in - r, cy - u * 64 / 100, in + r, cy - u * 22 / 100, LV_RADIUS_CIRCLE);                // toes
+            rect(ctx, c, out - r, cy - u * 34 / 100, out + r, cy + u * 8 / 100, LV_RADIUS_CIRCLE);
+        }
+        break;
+    }
     case ICON_STOP:
     default: {
         lv_coord_t s = u * 55 / 100;

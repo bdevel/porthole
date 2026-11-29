@@ -1,6 +1,8 @@
+#include <stdbool.h>
 #include <stdlib.h>
 #include "esp_heap_caps.h"
 #include "esp_jpeg_dec.h"
+#include "esp_jpeg_enc.h"
 #include "jpeg_util.h"
 
 uint8_t *jpeg_alloc_pixels(size_t bytes)
@@ -39,6 +41,41 @@ esp_err_t jpeg_decode_rgb565(const uint8_t *jpg, size_t jpg_len, uint8_t *out, s
     free(info);
     jpeg_dec_close(dec);
     return ret;
+}
+
+uint8_t *jpeg_encode_rgb565(const uint8_t *px, int w, int h, int quality, size_t *len)
+{
+    int pw = (w + 7) & ~7, ph = (h + 7) & ~7;
+    size_t rgb_len = pw * ph * 3, cap = rgb_len / 2;
+    uint8_t *rgb = heap_caps_aligned_calloc(16, 1, rgb_len, MALLOC_CAP_SPIRAM);
+    uint8_t *jpg = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    // No colour subsampling: it would blur thin coloured lines.
+    jpeg_enc_info_t cfg = { .width = pw, .height = ph, .src_type = JPEG_RAW_TYPE_RGB888,
+                            .subsampling = JPEG_SUB_SAMPLE_YUV444, .quality = quality, .rotate = JPEG_ROTATE_0D };
+    void *enc = rgb && jpg ? jpeg_enc_open(&cfg) : NULL;
+    int size = 0;
+    bool ok = false;
+    if (enc) {
+        for (int y = 0; y < h; y++) {
+            uint8_t *d = rgb + y * pw * 3;
+            for (int x = 0; x < w; x++, px += 2, d += 3) {
+                unsigned c = px[0] << 8 | px[1];
+                unsigned r = c >> 11, g = c >> 5 & 0x3F, b = c & 0x1F;
+                d[0] = r << 3 | r >> 2;
+                d[1] = g << 2 | g >> 4;
+                d[2] = b << 3 | b >> 2;
+            }
+        }
+        ok = jpeg_enc_process(enc, rgb, rgb_len, jpg, cap, &size) == JPEG_ERR_OK && size > 0;
+        jpeg_enc_close(enc);
+    }
+    heap_caps_free(rgb);
+    if (!ok) {
+        heap_caps_free(jpg);
+        return NULL;
+    }
+    *len = size;
+    return jpg;
 }
 
 /* ---------- scaled decode with the ROM TJpgDec ---------- */

@@ -2,7 +2,8 @@
 // send it messages and questions. It cannot read the camera, microphone or
 // files. See MESSAGES.md at the repo root for the full reference.
 //
-//   POST /message   JSON, or a JPEG body with the fields in the query string
+//   POST /message   multipart/form-data or JSON, or one JPEG, WAV or AAC file
+//                   as the body with the other fields in the query string
 //   POST /ask       JSON, waits until the question is answered
 //   GET  /status
 
@@ -30,6 +31,7 @@ static const char *TAG = "api";
 
 #define JPEG_MAX        (640 * 1024)
 #define AUDIO_MAX       (2600 * 1024)  // about 80 s of 16 kHz mono
+#define MULTIPART_MAX   (JPEG_MAX + AUDIO_MAX + 16 * 1024)
 #define JSON_MAX        ((JPEG_MAX + AUDIO_MAX) * 4 / 3 + 16 * 1024)  // both, in base64
 #define ASK_DEFAULT_S   (120)
 #define ASK_MAX_S       (3600)
@@ -147,9 +149,29 @@ static bool parse_color(const char *s, uint32_t *out)
     return true;
 }
 
+// Copies at most n - 1 bytes, without leaving half of a UTF-8 character.
+static void copy_len(char *dst, size_t n, const char *src, size_t len)
+{
+    bool cut = len > n - 1;
+    len = cut ? n - 1 : len;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+    if (cut) {
+        size_t i = len;
+        while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) {
+            i--;
+        }
+        unsigned char c = i > 0 ? dst[i - 1] : 0;
+        size_t need = c >= 0xF0 ? 4 : (c >= 0xE0 ? 3 : (c >= 0xC0 ? 2 : 1));
+        if (i > 0 && len - (i - 1) < need) {
+            dst[i - 1] = '\0';
+        }
+    }
+}
+
 static void copy(char *dst, size_t n, const char *src)
 {
-    strlcpy(dst, src ? src : "", n);
+    copy_len(dst, n, src ? src : "", src ? strlen(src) : 0);
 }
 
 static const char *json_str(cJSON *o, const char *key)
@@ -231,6 +253,47 @@ static int16_t *parse_wav(const uint8_t *d, size_t n, size_t *samples, int *rate
     return pcm;
 }
 
+// Walks the ADTS frames of an AAC file to find how long it plays. Returns the
+// bytes of whole frames, 0 if this is not AAC.
+static size_t scan_aac(const uint8_t *d, size_t n, size_t *samples, int *rate)
+{
+    static const int rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000 };
+    size_t pos = 0;
+    *samples = 0;
+    *rate = 0;
+    while (pos + 7 <= n && d[pos] == 0xFF && (d[pos + 1] & 0xF6) == 0xF0) {
+        unsigned idx = (d[pos + 2] >> 2) & 0x0F;
+        size_t frame = ((d[pos + 3] & 3) << 11) | (d[pos + 4] << 3) | (d[pos + 5] >> 5);
+        if (idx >= sizeof(rates) / sizeof(rates[0]) || frame < 7 || pos + frame > n) {
+            break;
+        }
+        *rate = rates[idx];
+        *samples += 1024 * ((d[pos + 6] & 3) + 1);
+        pos += frame;
+    }
+    return pos;
+}
+
+// Takes over buf, a WAV or AAC file, as the message's audio. On failure frees
+// it and sets *error.
+static bool take_audio(message_in_t *m, uint8_t *buf, size_t len, const char **error)
+{
+    *error = "audio must be a WAV or an AAC (ADTS) file";
+    if (is_wav(buf, len)) {
+        m->pcm = parse_wav(buf, len, &m->pcm_samples, &m->pcm_rate, error);
+        heap_caps_free(buf);
+        return m->pcm != NULL;
+    }
+    size_t whole = scan_aac(buf, len, &m->pcm_samples, &m->pcm_rate);
+    if (whole == 0) {
+        heap_caps_free(buf);
+        return false;
+    }
+    m->pcm = (int16_t *)buf;
+    m->aac_len = whole;
+    return true;
+}
+
 // base64 text into a new PSRAM buffer.
 static uint8_t *unbase64(const char *b64, size_t *out)
 {
@@ -271,12 +334,8 @@ static esp_err_t message_from_body(httpd_req_t *req, bool audio)
         return fail(req, "507 Insufficient Storage", "out of memory");
     }
     if (audio) {
-        const char *error = "body is not a WAV file";
-        if (is_wav(body, len)) {
-            m->pcm = parse_wav(body, len, &m->pcm_samples, &m->pcm_rate, &error);
-        }
-        heap_caps_free(body);
-        if (m->pcm == NULL) {
+        const char *error = NULL;
+        if (!take_audio(m, body, len, &error)) {
             free(m);
             return fail(req, "415 Unsupported Media Type", error);
         }
@@ -317,9 +376,17 @@ static esp_err_t message_from_json(httpd_req_t *req)
         return ESP_OK;
     }
     cJSON *j = cJSON_ParseWithLength(body, len);
+    // Parsing copies every string, so a big attachment needs its size again in
+    // one piece. Without it the parse fails as if the JSON were wrong.
+    bool short_of_memory = j == NULL && heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < len;
     heap_caps_free(body);
     message_in_t *m = calloc(1, sizeof(*m));
-    if (!cJSON_IsObject(j) || m == NULL) {
+    if (short_of_memory || m == NULL) {
+        cJSON_Delete(j);
+        free(m);
+        return fail(req, "507 Insufficient Storage", "not enough memory, send attachments as multipart/form-data");
+    }
+    if (!cJSON_IsObject(j)) {
         cJSON_Delete(j);
         free(m);
         return fail(req, "400 Bad Request", "body is not a JSON object");
@@ -344,18 +411,126 @@ static esp_err_t message_from_json(httpd_req_t *req)
     const char *audio = json_str(j, "audio");
     if (audio && !error) {
         size_t n = 0;
-        uint8_t *wav = unbase64(audio, &n);
-        error = "audio must be a base64 WAV";
-        if (wav && is_wav(wav, n)) {
-            m->pcm = parse_wav(wav, n, &m->pcm_samples, &m->pcm_rate, &error);
-            if (m->pcm) {
-                error = NULL;
-            }
+        uint8_t *file = unbase64(audio, &n);
+        if (file == NULL) {
+            error = "audio must be base64, and fit in memory";
+        } else if (take_audio(m, file, n, &error)) {
+            error = NULL;
         }
-        heap_caps_free(wav);
     }
     cJSON_Delete(j);
 
+    if (!error && !m->title[0] && !m->text[0] && !m->jpg && !m->pcm) {
+        error = "send at least a title, text, image or audio";
+    }
+    if (error) {
+        heap_caps_free(m->jpg);
+        heap_caps_free(m->pcm);
+        free(m);
+        return fail(req, "400 Bad Request", error);
+    }
+    return send_id(req, m, sound);
+}
+
+// multipart/form-data: one part per field, with image and audio as plain
+// bytes. The best way to send big attachments, since nothing is copied twice.
+static esp_err_t message_from_multipart(httpd_req_t *req, const char *type)
+{
+    const char *b = strstr(type, "boundary=");
+    char delim[80] = "";
+    if (b) {
+        b += 9;
+        bool quoted = *b == '"';
+        b += quoted;
+        size_t n = strcspn(b, quoted ? "\"" : "; ");
+        if (n > 0 && n <= 70) {
+            snprintf(delim, sizeof(delim), "\r\n--%.*s", (int)n, b);
+        }
+    }
+    if (!delim[0]) {
+        return fail(req, "400 Bad Request", "multipart without a usable boundary");
+    }
+    size_t len = 0;
+    char *body = read_body(req, MULTIPART_MAX, &len);
+    if (body == NULL) {
+        return ESP_OK;
+    }
+    message_in_t *m = calloc(1, sizeof(*m));
+    if (m == NULL) {
+        heap_caps_free(body);
+        return fail(req, "507 Insufficient Storage", "out of memory");
+    }
+
+    char sound[24] = "", small[24];
+    const char *error = NULL, *end = body + len, *audio = NULL;
+    size_t audio_len = 0, delim_len = strlen(delim);
+    bool closed = false;
+    const char *p = body;
+    if (len < delim_len || memcmp(p, delim + 2, delim_len - 2) != 0) {  // the first has no CRLF before it
+        error = "body does not start with the boundary";
+    } else {
+        p += delim_len - 2;
+    }
+    while (!error && !closed) {
+        if (end - p >= 2 && p[0] == '-' && p[1] == '-') {
+            closed = true;
+            break;
+        }
+        const char *data = end - p >= 2 ? memmem(p, end - p, "\r\n\r\n", 4) : NULL;
+        const char *next = data ? memmem(data + 2, end - (data + 2), delim, delim_len) : NULL;
+        if (next == NULL) {
+            error = "multipart body is cut short";
+            break;
+        }
+        char name[16] = "";
+        const char *key = memmem(p, data - p, " name=\"", 7);
+        if (key) {
+            key += 7;
+            const char *q = memchr(key, '"', data - key);
+            copy_len(name, sizeof(name), key, q ? q - key : 0);
+        }
+        data += 4;
+        size_t n = next > data ? next - data : 0;
+        if (strcmp(name, "title") == 0) {
+            copy_len(m->title, sizeof(m->title), data, n);
+        } else if (strcmp(name, "text") == 0) {
+            copy_len(m->text, sizeof(m->text), data, n);
+        } else if (strcmp(name, "from") == 0) {
+            copy_len(m->from, sizeof(m->from), data, n);
+        } else if (strcmp(name, "sound") == 0) {
+            copy_len(sound, sizeof(sound), data, n);
+        } else if (strcmp(name, "light") == 0) {
+            copy_len(small, sizeof(small), data, n);
+            m->has_light = parse_color(small, &m->light);
+        } else if (strcmp(name, "autoplay") == 0) {
+            copy_len(small, sizeof(small), data, n);
+            m->no_autoplay = small[0] == '0' || strcasecmp(small, "false") == 0;
+        } else if (strcmp(name, "image") == 0 && m->jpg == NULL) {
+            if (!is_jpeg((const uint8_t *)data, n)) {
+                error = "image must be a JPEG";
+            } else if ((m->jpg = heap_caps_malloc(n, MALLOC_CAP_SPIRAM)) == NULL) {
+                error = "out of memory";
+            } else {
+                memcpy(m->jpg, data, n);
+                m->jpg_len = n;
+            }
+        } else if (strcmp(name, "audio") == 0) {
+            audio = data;
+            audio_len = n;
+        }
+        p = next + delim_len;
+    }
+    if (!error && audio) {
+        // Keep the audio where it is: move it to the front and give back the rest.
+        memmove(body, audio, audio_len);
+        char *kept = audio_len ? heap_caps_realloc(body, audio_len, MALLOC_CAP_SPIRAM) : NULL;
+        take_audio(m, (uint8_t *)(kept ? kept : body), audio_len, &error);
+        if (m->pcm) {
+            error = NULL;
+        }
+    } else {
+        heap_caps_free(body);
+    }
     if (!error && !m->title[0] && !m->text[0] && !m->jpg && !m->pcm) {
         error = "send at least a title, text, image or audio";
     }
@@ -374,12 +549,15 @@ static esp_err_t post_message(httpd_req_t *req)
     if (!authorized(req)) {
         return fail(req, "401 Unauthorized", "missing or wrong token");
     }
-    char type[48] = "";
+    char type[160] = "";
     httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type));
+    if (strncasecmp(type, "multipart/form-data", 19) == 0) {
+        return message_from_multipart(req, type);
+    }
     if (strncasecmp(type, "image/jpeg", 10) == 0) {
         return message_from_body(req, false);
     }
-    if (strncasecmp(type, "audio/", 6) == 0) {  // audio/wav, audio/x-wav, audio/wave
+    if (strncasecmp(type, "audio/", 6) == 0) {  // audio/wav and the like, or audio/aac
         return message_from_body(req, true);
     }
     return message_from_json(req);
@@ -449,7 +627,7 @@ static esp_err_t post_ask(httpd_req_t *req)
     cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "timeout");
     job->timeout_s = cJSON_IsNumber(t) ? (int)t->valuedouble : ASK_DEFAULT_S;
     job->timeout_s = job->timeout_s < 5 ? 5 : (job->timeout_s > ASK_MAX_S ? ASK_MAX_S : job->timeout_s);
-    char q[MSG_TEXT_LEN], sound[24] = "";
+    char q[ASK_QUESTION_LEN], sound[24] = "";
     copy(q, sizeof(q), question);
     copy(sound, sizeof(sound), json_str(j, "sound"));
     cJSON_Delete(j);

@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <dirent.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
@@ -44,7 +43,6 @@ static uint8_t *jpg;
 static size_t jpg_len;
 static uint8_t *pixels[2];
 static int front;                           // which pixels[] is on screen
-static int next_photo = 1;
 
 /* UI, LVGL locked and ui_alive only */
 static bool ui_alive;
@@ -120,48 +118,29 @@ static void show_saved(const char *name)
 
 /* ---------- camera task ---------- */
 
-static int scan_next_photo_number(void)
-{
-    int max = 0;
-    DIR *d = opendir(PHOTOS_DIR);
-    if (d) {
-        struct dirent *e;
-        while ((e = readdir(d)) != NULL) {
-            int n;
-            if (sscanf(e->d_name, "IMG%5d.JPG", &n) == 1 && n > max) {
-                max = n;
-            }
-        }
-        closedir(d);
-    }
-    return max + 1;
-}
-
 static void save_photo(void)
 {
+    char name[PHOTO_NAME_LEN];
     if (!sdcard_ok) {
         set_status("No SD card");
-        return;
-    }
-    char name[16], path[48];
-    snprintf(name, sizeof(name), "IMG%05d.JPG", next_photo);  // 8.3 name, long names are off
-    snprintf(path, sizeof(path), PHOTOS_DIR "/%s", name);
-    FILE *f = fopen(path, "wb");
-    if (f == NULL) {
-        ESP_LOGE(TAG, "Could not create %s", path);
+    } else if (photos_save(jpg, jpg_len, name)) {
+        show_saved(name);
+    } else {
         set_status("Could not save");
-        return;
     }
-    size_t n = fwrite(jpg, 1, jpg_len, f);
-    fclose(f);
-    if (n != jpg_len) {
-        ESP_LOGE(TAG, "Short write to %s", path);
-        set_status("Could not save");
-        return;
+}
+
+// Flips the live view left to right, so it moves the way a mirror does.
+static void mirror(uint8_t *px, int w, int h)
+{
+    uint16_t *row = (uint16_t *)px;
+    for (int y = 0; y < h; y++, row += w) {
+        for (int a = 0, b = w - 1; a < b; a++, b--) {
+            uint16_t t = row[a];
+            row[a] = row[b];
+            row[b] = t;
+        }
     }
-    ESP_LOGI(TAG, "Saved %s (%u bytes)", path, (unsigned)jpg_len);
-    next_photo++;
-    show_saved(name);
 }
 
 static void handle_frame(void)
@@ -190,6 +169,7 @@ static void handle_frame(void)
         ESP_LOGW(TAG, "Frame did not decode (%u byte JPEG)", (unsigned)jpg_len);
         return;
     }
+    mirror(pixels[back], w, h);  // only the view: saved photos stay the right way round, so text reads
     if (frame_count == 1 || frame_count % 50 == 0) {
         ESP_LOGI(TAG, "Frame %d: %dx%d, %u byte JPEG", frame_count, w, h, (unsigned)jpg_len);
     }
@@ -247,6 +227,29 @@ static void update_stream(void)
     }
 }
 
+// The camera chip shares the SD card's wires. While it starts up, card traffic
+// can leave the two sides out of step, and then it floods the wires: the camera
+// never answers and card reads are slow or wrong. A reset clears that.
+static bool start_chip(void)
+{
+    if (sscma_client_init(client) != ESP_OK) {  // includes the first reset
+        return false;
+    }
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        if (attempt > 1) {
+            sscma_client_reset(client);
+        }
+        vTaskDelay(pdMS_TO_TICKS(300));
+        if (sscma_client_set_model(client, 1) == ESP_OK) {
+            ESP_LOGI(TAG, "The camera chip answered on attempt %d", attempt);
+            return true;
+        }
+        ESP_LOGW(TAG, "The camera chip did not answer, attempt %d of 3", attempt);
+    }
+    bsp_exp_io_set_level(BSP_SSCMA_CLIENT_RST, 0);  // held in reset it cannot disturb the card
+    return false;
+}
+
 static void camera_task(void *arg)
 {
     client = bsp_sscma_client_init();
@@ -255,7 +258,7 @@ static void camera_task(void *arg)
         sscma_client_register_callback(client, &cb, NULL);
         // No break here: on this Himax firmware it floods the link with
         // replies and the next command times out.
-        camera_ok = sscma_client_init(client) == ESP_OK && sscma_client_set_model(client, 1) == ESP_OK;
+        camera_ok = start_chip();
     }
     ESP_LOGI(TAG, "%s", camera_ok ? "Camera ready" : "Camera did not start");
 
@@ -319,7 +322,6 @@ static void enter(lv_obj_t *scr)
     lv_obj_set_style_bg_opa(flash, LV_OPA_COVER, 0);
     lv_obj_add_flag(flash, LV_OBJ_FLAG_HIDDEN);
 
-    next_photo = scan_next_photo_number();
     ui_alive = true;
     want_stream = true;
     xTaskNotify(task, EV_STREAM, eSetBits);

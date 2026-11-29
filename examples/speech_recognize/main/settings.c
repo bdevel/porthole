@@ -5,6 +5,7 @@
 #include "esp_timer.h"
 #include "sensecap-watcher.h"
 #include "apps.h"
+#include "countdown.h"
 #include "settings.h"
 
 static const char *TAG = "settings";
@@ -15,6 +16,9 @@ static int volume = 75;
 static int light = 10;     // the LED is very bright at full power
 static int screen = 100;
 static uint32_t led_rgb;   // what led_show() was last asked to show
+static int clock_24h, rtc_set;
+static int alarm_on, alarm_minutes = 7 * 60;
+static int timer_seconds = 5 * 60, drive_best, pairs_best;
 static char listener[160];
 static int64_t listener_seen_us = -1;
 
@@ -42,6 +46,20 @@ void settings_load(void)
                 light = clamp(atoi(val), 0, 100);
             } else if (strcmp(key, "screen") == 0) {
                 screen = clamp(atoi(val), 10, 100);
+            } else if (strcmp(key, "clock_24h") == 0) {
+                clock_24h = atoi(val) != 0;
+            } else if (strcmp(key, "alarm_on") == 0) {
+                alarm_on = atoi(val) != 0;
+            } else if (strcmp(key, "alarm_minutes") == 0) {
+                alarm_minutes = clamp(atoi(val), 0, 1439);
+            } else if (strcmp(key, "timer_seconds") == 0) {
+                settings_set_timer_seconds(atoi(val));
+            } else if (strcmp(key, "drive_best") == 0) {
+                settings_set_drive_best(atoi(val));
+            } else if (strcmp(key, "pairs_best") == 0) {
+                settings_set_pairs_best(atoi(val));
+            } else if (strcmp(key, "rtc_set") == 0) {
+                rtc_set = atoi(val) != 0;
             } else if (strcmp(key, "listener") == 0) {
                 strlcpy(listener, val, sizeof(listener));
             }
@@ -63,6 +81,9 @@ void settings_save(void)
         return;
     }
     fprintf(f, "volume=%d\nlight=%d\nscreen=%d\nlistener=%s\n", volume, light, screen, listener);
+    fprintf(f, "clock_24h=%d\nalarm_on=%d\nalarm_minutes=%d\nrtc_set=%d\n", clock_24h, alarm_on, alarm_minutes,
+            rtc_set);
+    fprintf(f, "timer_seconds=%d\ndrive_best=%d\npairs_best=%d\n", timer_seconds, drive_best, pairs_best);
     fclose(f);
 }
 
@@ -85,6 +106,27 @@ int settings_listener_age(void)
 {
     return listener_seen_us < 0 ? -1 : (int)((esp_timer_get_time() - listener_seen_us) / 1000000);
 }
+
+bool settings_clock_24h(void) { return clock_24h; }
+void settings_set_clock_24h(bool on) { clock_24h = on; }
+bool settings_alarm_on(void) { return alarm_on; }
+int settings_alarm_minutes(void) { return alarm_minutes; }
+bool settings_rtc_set(void) { return rtc_set; }
+void settings_set_rtc_set(bool set) { rtc_set = set; }
+
+void settings_set_alarm(bool on, int minutes)
+{
+    alarm_on = on;
+    alarm_minutes = clamp(minutes, 0, 1439);
+}
+
+int settings_timer_seconds(void) { return timer_seconds; }
+void settings_set_timer_seconds(int seconds) { timer_seconds = clamp(seconds, 1, COUNTDOWN_MAX); }
+int settings_drive_best(void) { return drive_best; }
+void settings_set_drive_best(int score) { drive_best = clamp(score, 0, 9999999); }
+
+int settings_pairs_best(void) { return pairs_best; }
+void settings_set_pairs_best(int tries) { pairs_best = clamp(tries, 0, 9999); }
 
 int settings_volume(void) { return volume; }
 int settings_light(void) { return light; }

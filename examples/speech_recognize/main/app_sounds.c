@@ -11,12 +11,17 @@
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_audio_simple_dec.h"
 #include "esp_heap_caps.h"
 #include "sensecap-watcher.h"
 #include "app.h"
 #include "apps.h"
 #include "radio.h"
 #include "settings.h"
+#include "audio_fx.h"
+#include "alarm.h"
+#include "sparkle.h"
 
 static const char *TAG = "sounds";
 
@@ -39,7 +44,7 @@ typedef struct {
     const char *name;
     const char *group;
     const note_t *notes;
-    int count;
+    int count;        // 0 for the wake up sound, which sparkle.c makes
 } sound_t;
 
 #define N(...) ((const note_t[]){ __VA_ARGS__ })
@@ -118,10 +123,13 @@ static const sound_t sounds[] = {
           T(880, 880, 250, W_BUZZ, 0.9f), T(660, 660, 250, W_BUZZ, 0.9f),
           T(880, 880, 250, W_BUZZ, 0.9f), T(660, 660, 250, W_BUZZ, 0.9f),
           T(880, 880, 250, W_BUZZ, 0.9f), T(660, 660, 250, W_BUZZ, 0.9f)),
+    { "Wake up", "Alarm clock", NULL, 0 },
     SOUND("Start listening", "Alert",
           T(700, 1400, 160, W_SINE, 0.8f)),
     SOUND("Stop listening", "Alert",
           T(1400, 700, 160, W_SINE, 0.8f)),
+    SOUND("Crash", "Game",
+          T(420, 90, 260, W_BUZZ, 0.8f), T(90, 50, 160, W_BUZZ, 0.6f)),
     SOUND("Low battery", "Alert",
           T(C6, C6, 200, W_SINE, 0.7f), T(A5, A5, 200, W_SINE, 0.7f), T(F5, F5, 400, W_SINE, 0.7f)),
 };
@@ -133,8 +141,11 @@ static const uint8_t volume_steps[] = { 25, 50, 75, 95, 100 };
 typedef struct {
     int sound;            // index into sounds[], or -1 to play pcm
     const int16_t *pcm;   // mono samples, owned by the caller
+    size_t aac_len;       // not 0: pcm is this many bytes of AAC instead
     size_t samples;
     int rate;
+    bool alarm;           // the alarm clock: plays until it stops ringing
+    int min_volume;       // play at least this loud, whatever the setting
 } job_t;
 
 static QueueHandle_t play_q;
@@ -240,22 +251,176 @@ static void play_pcm(const job_t *job, int16_t *buf)
     write_silence(buf, job->rate, 60);
 }
 
+/* ---------- AAC ---------- */
+
+#define AAC_SLICE      (2048)
+#define AAC_PCM_MAX    (8 * 1024)
+#define MEASURE_SEC    (6)       // how much to listen to before choosing the boost
+
+typedef bool (*aac_cb_t)(int16_t *mono, size_t count, int rate, void *ctx);
+
+// Decodes AAC and hands each frame to cb as mono, until it returns false.
+static bool decode_aac(const uint8_t *data, size_t len, aac_cb_t cb, void *ctx)
+{
+    esp_audio_simple_dec_cfg_t cfg = { .dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_AAC };
+    esp_audio_simple_dec_handle_t dec = NULL;
+    if (esp_audio_simple_dec_open(&cfg, &dec) != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "Could not open the AAC decoder");
+        return false;
+    }
+    uint32_t cap = AAC_PCM_MAX;
+    uint8_t *out_buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    bool ok = out_buf != NULL, more = ok;
+    for (size_t pos = 0; more && pos < len;) {
+        size_t slice = LV_MIN(len - pos, AAC_SLICE);
+        esp_audio_simple_dec_raw_t raw = { .buffer = (uint8_t *)data + pos, .len = slice, .eos = pos + slice == len };
+        pos += slice;
+        while (more && raw.len) {
+            esp_audio_simple_dec_out_t out = { .buffer = out_buf, .len = cap };
+            esp_audio_err_t err = esp_audio_simple_dec_process(dec, &raw, &out);
+            if (err == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
+                uint8_t *bigger = heap_caps_realloc(out_buf, out.needed_size, MALLOC_CAP_SPIRAM);
+                if (bigger == NULL) {
+                    ok = more = false;
+                    break;
+                }
+                out_buf = bigger;
+                cap = out.needed_size;
+                continue;
+            }
+            if (err != ESP_AUDIO_ERR_OK || (raw.consumed == 0 && out.decoded_size == 0)) {
+                ESP_LOGW(TAG, "AAC decode stopped at byte %u of %u (%d)", (unsigned)(pos - raw.len), (unsigned)len, err);
+                ok = more = false;
+                break;
+            }
+            if (out.decoded_size) {
+                esp_audio_simple_dec_info_t info = { 0 };
+                esp_audio_simple_dec_get_info(dec, &info);
+                int16_t *s = (int16_t *)out_buf;
+                size_t frames = out.decoded_size / 2 / LV_MAX(info.channel, 1);
+                if (info.channel == 2) {
+                    for (size_t i = 0; i < frames; i++) {
+                        s[i] = (int16_t)(((int)s[2 * i] + s[2 * i + 1]) / 2);
+                    }
+                }
+                more = cb(s, frames, info.sample_rate, ctx);
+            }
+            raw.len -= raw.consumed;
+            raw.buffer += raw.consumed;
+        }
+    }
+    heap_caps_free(out_buf);
+    esp_audio_simple_dec_close(dec);
+    return ok;
+}
+
+typedef struct {
+    double sum_sq;
+    size_t count;
+} measure_t;
+
+static bool measure_cb(int16_t *s, size_t n, int rate, void *ctx)
+{
+    measure_t *m = ctx;
+    for (size_t i = 0; i < n; i++) {
+        m->sum_sq += (double)s[i] * s[i];
+    }
+    m->count += n;
+    return !stop_requested && m->count < (size_t)rate * MEASURE_SEC;
+}
+
+typedef struct {
+    audio_fx_stream_t fx;
+    float gain;
+    int rate;        // 0 until the first frame opens the speaker
+    int16_t *silence;
+    size_t played;
+} aac_play_t;
+
+static bool play_aac_cb(int16_t *s, size_t n, int rate, void *ctx)
+{
+    aac_play_t *p = ctx;
+    if (p->rate == 0) {
+        if (bsp_codec_set_fs(rate, 16, 1) != ESP_OK) {
+            ESP_LOGE(TAG, "Codec does not accept %d Hz", rate);
+            return false;
+        }
+        p->rate = rate;
+        audio_fx_stream_init(&p->fx, p->gain, rate);
+        set_volume(settings_volume());
+        write_silence(p->silence, rate, 60);
+    }
+    audio_fx_stream_run(&p->fx, s, n);
+    size_t done = 0;
+    bsp_i2s_write(s, n * sizeof(int16_t), &done, 0);
+    p->played += n;
+    return !stop_requested;
+}
+
+static void play_aac(const job_t *job, int16_t *buf)
+{
+    const uint8_t *data = (const uint8_t *)job->pcm;
+    measure_t m = { 0 };
+    int64_t t0 = esp_timer_get_time();
+    decode_aac(data, job->aac_len, measure_cb, &m);
+    aac_play_t p = { .gain = audio_fx_gain_for(m.count ? sqrtf((float)(m.sum_sq / m.count)) : 0), .silence = buf };
+    ESP_LOGI(TAG, "Playing %u bytes of AAC, boosted %.1fx (measured in %d ms)", (unsigned)job->aac_len, p.gain,
+             (int)((esp_timer_get_time() - t0) / 1000));
+    bool ok = !stop_requested && decode_aac(data, job->aac_len, play_aac_cb, &p);
+    if (p.rate) {
+        write_silence(buf, p.rate, 60);
+        ESP_LOGI(TAG, "Played %u s of AAC at %d Hz%s", (unsigned)(p.played / p.rate), p.rate,
+                 stop_requested ? ", stopped early" : (ok ? "" : ", then it failed"));
+    }
+}
+
+#define WAKE_RISE_S     (60)      // the alarm clock takes this long to reach full volume
+#define PREVIEW_RISE_S  (8)       // everywhere else it plays three phrases, rising faster
+#define PREVIEW_PHRASES (3)
+
+static void play_sparkle(bool alarm, int16_t *buf)
+{
+    static sparkle_t s;
+    sparkle_start(&s, RATE, alarm ? WAKE_RISE_S : PREVIEW_RISE_S);
+    int64_t busy_us = 0;
+    bool more = true;
+    // The alarm also checks that it is still ringing, so it can never be left
+    // playing. It is one long sound, because opening the speaker for every
+    // phrase would make it pop.
+    while (more) {
+        more = !stop_requested && (alarm ? alarm_ringing() : s.phrase < PREVIEW_PHRASES);
+        int64_t t0 = esp_timer_get_time();
+        sparkle_run(&s, buf, CHUNK);
+        busy_us += esp_timer_get_time() - t0;
+        for (int k = 0; !more && k < CHUNK; k++) {
+            buf[k] = buf[k] * (CHUNK - k) / CHUNK;  // a short fade, so stopping does not click
+        }
+        size_t done = 0;
+        bsp_i2s_write(buf, CHUNK * sizeof(int16_t), &done, 0);
+    }
+    ESP_LOGI(TAG, "Wake up sound: %d s, using %d%% of one core", (int)s.t, (int)(busy_us / 10000 / LV_MAX(s.t, 1)));
+}
+
 static void sound_task(void *arg)
 {
     static int16_t buf[CHUNK];
     job_t job;
     while (1) {
         xQueueReceive(play_q, &job, portMAX_DELAY);
-        radio_stop_and_wait();  // only things played on purpose get this far
-        stop_requested = false;
+        stop_requested = false;  // before anything slow, so a stop from now on counts
         playing = true;
+        radio_stop_and_wait();  // only things played on purpose get this far
         now_label = NULL;
         if (job.sound < 0) {
             pcm_playing = job.pcm;
             if (pcm_queued == job.pcm) {
                 pcm_queued = NULL;
             }
-            play_pcm(&job, buf);
+            if (job.aac_len) {
+                play_aac(&job, buf);
+            } else {
+                play_pcm(&job, buf);
+            }
             pcm_playing = NULL;
             bsp_codec_dev_stop();
             playing = false;
@@ -266,9 +431,12 @@ static void sound_task(void *arg)
         if (bsp_codec_set_fs(RATE, 16, 1) != ESP_OK) {
             ESP_LOGE(TAG, "Codec does not accept %d Hz", RATE);
         }
-        set_volume(settings_volume());
+        set_volume(LV_MAX(settings_volume(), job.min_volume));
         // A little silence first, so the amplifier's switch on pop is not mixed in.
         play_note(&(note_t)REST(60), buf);
+        if (s->count == 0) {
+            play_sparkle(job.alarm, buf);
+        }
         for (int i = 0; i < s->count && !stop_requested; i++) {
             play_note(&s->notes[i], buf);
         }
@@ -300,8 +468,8 @@ static void refresh(void)
     } else {
         snprintf(buf, sizeof(buf), "Click to play, volume %d", settings_volume());
         lv_label_set_text(hint, buf);
-        icon_obj_set(icon, strcmp(s->group, "Alert") == 0 ? ICON_SPEAKER : ICON_PLAY,
-                     strcmp(s->group, "Alert") == 0 ? COLOR_AMBER : COLOR_BLUE, 100);
+        bool test = strcmp(s->group, "Speaker test") == 0;
+        icon_obj_set(icon, test ? ICON_PLAY : ICON_SPEAKER, test ? COLOR_BLUE : COLOR_AMBER, 100);
     }
 }
 
@@ -382,7 +550,7 @@ static void on_input(input_event_t ev)
 void sounds_init(void)
 {
     play_q = xQueueCreate(1, sizeof(job_t));
-    BaseType_t ok = xTaskCreateWithCaps(sound_task, "sounds", 4096, NULL, 5, NULL, MALLOC_CAP_SPIRAM);
+    BaseType_t ok = xTaskCreateWithCaps(sound_task, "sounds", 16 * 1024, NULL, 5, NULL, MALLOC_CAP_SPIRAM);
     assert(ok == pdPASS);
 }
 
@@ -424,16 +592,16 @@ bool sounds_play_named(const char *name)
     return false;
 }
 
-bool sounds_play_pcm(const int16_t *pcm, size_t samples, int rate)
+static bool play_buffer(job_t job)
 {
-    if (pcm == NULL || samples == 0 || recorder_busy()) {
+    if (job.pcm == NULL || recorder_busy()) {
         return false;
     }
     if (playing) {
         stop_requested = true;  // a new voice message cuts off whatever is playing
     }
-    job_t job = { .sound = -1, .pcm = pcm, .samples = samples, .rate = rate };
-    pcm_queued = pcm;  // counts as in use from now, not only once it starts
+    job.sound = -1;
+    pcm_queued = job.pcm;  // counts as in use from now, not only once it starts
     if (xQueueSend(play_q, &job, pdMS_TO_TICKS(500)) != pdTRUE) {
         pcm_queued = NULL;
         return false;
@@ -441,12 +609,53 @@ bool sounds_play_pcm(const int16_t *pcm, size_t samples, int rate)
     return true;
 }
 
+bool sounds_play_pcm(const int16_t *pcm, size_t samples, int rate)
+{
+    return samples > 0 && play_buffer((job_t){ .pcm = pcm, .samples = samples, .rate = rate });
+}
+
+bool sounds_play_aac(const void *aac, size_t len)
+{
+    return len > 0 && play_buffer((job_t){ .pcm = aac, .aac_len = len });
+}
+
 bool sounds_pcm_in_use(const void *pcm)
 {
     return pcm != NULL && (pcm == pcm_playing || pcm == pcm_queued);
 }
 
+void sounds_play_alarm(void)
+{
+    for (int i = 0; !playing && i < SOUND_COUNT; i++) {
+        if (sounds[i].count == 0) {
+            job_t job = { .sound = i, .alarm = true, .min_volume = 80 };
+            xQueueSend(play_q, &job, 0);
+            return;
+        }
+    }
+}
+
+void sounds_play_timer(void)
+{
+    for (int i = 0; !playing && i < SOUND_COUNT; i++) {
+        if (strcmp(sounds[i].name, "Timer done") == 0) {
+            job_t job = { .sound = i, .min_volume = 70 };
+            xQueueSend(play_q, &job, 0);
+            return;
+        }
+    }
+}
+
+bool sounds_clip_active(void)
+{
+    return pcm_playing != NULL || pcm_queued != NULL;
+}
+
 void sounds_stop(void)
 {
     stop_requested = true;
+    job_t waiting;
+    if (xQueueReceive(play_q, &waiting, 0) == pdTRUE && waiting.pcm == pcm_queued) {
+        pcm_queued = NULL;  // it had not started yet, now it will not
+    }
 }

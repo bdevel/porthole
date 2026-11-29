@@ -43,8 +43,9 @@ void app_manager_inject(input_event_t ev);
 
 // The calls below must be made with LVGL locked (or from the LVGL task).
 
-// While set, every knob event goes to hook first; it returns true to keep it.
-void app_manager_set_input_hook(bool (*hook)(input_event_t ev));
+// Every knob event goes to the hooks first, in the order they were added. A
+// hook returns true to keep the event from everything after it.
+void app_manager_add_input_hook(bool (*hook)(input_event_t ev));
 // Opens app if it is not already open.
 void app_manager_show(const app_t *app);
 // The open app, or NULL on the home screen.

@@ -15,12 +15,29 @@ extern const app_t app_sounds;
 extern const app_t app_messages;
 extern const app_t app_settings;
 extern const app_t app_radio;
+extern const app_t app_clock;
+extern const app_t app_draw;
+extern const app_t app_games;
 
 // Background work each app needs before it is first opened.
 void recorder_init(void);
 void camera_init(void);
 void sounds_init(void);
 void messages_init(void);
+
+// Sets the screen for the page the clock is on, or back to normal.
+void clock_apply_brightness(void);
+int64_t stopwatch_us(void);
+
+// True while USB power is connected.
+bool power_on_usb(void);
+
+// For self tests, with Messages open and LVGL locked. The first selects a
+// message with both voice and a picture, if there is one. The second opens the
+// picture of a message that is only on the card.
+bool messages_test_select_both(void);
+void messages_test_open_picture(int id);
+bool messages_picture_is_open(void);
 
 // Puts the LED back to what unread messages want shown.
 void messages_refresh_light(void);
@@ -33,11 +50,24 @@ bool sounds_play_named(const char *name);
 // Plays mono 16 bit samples through the speaker at the Sounds volume. The
 // buffer must stay valid until sounds_pcm_in_use() says it is no longer used.
 bool sounds_play_pcm(const int16_t *pcm, size_t samples, int rate);
+bool sounds_play_aac(const void *aac, size_t len);  // the same, for AAC (ADTS), decoded as it plays
 bool sounds_pcm_in_use(const void *pcm);
+bool sounds_clip_active(void);  // one of those two is playing, or about to
 void sounds_stop(void);
+// Plays the wake up sound until alarm_ringing() is false or sounds_stop(). It
+// starts quiet and takes a minute to reach full volume (the speaker is at 80
+// or more). Does nothing while any sound is playing, so it can be called over
+// and over.
+void sounds_play_alarm(void);
+// Plays the timer sound once, at volume 70 or more, unless something is playing.
+void sounds_play_timer(void);
 
 // True while the recorder is recording or playing back.
 bool recorder_busy(void);
 
 // Where photos are saved, and how the camera and photos apps find them.
 #define PHOTOS_DIR "/sdcard/photos"
+#define PHOTO_NAME_LEN (16)
+// Saves a JPEG as the next photo and fills in its file name. Not for two tasks
+// at once.
+bool photos_save(const void *jpg, size_t len, char name[PHOTO_NAME_LEN]);

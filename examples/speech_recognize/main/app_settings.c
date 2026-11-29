@@ -31,7 +31,7 @@ static const char *notice;          // a one off message in place of a value
 static lv_obj_t *row_box[ROWS], *row_name[ROWS], *row_value[ROWS], *hint;
 static lv_timer_t *refresh_timer, *preview_timer;
 
-static bool on_usb(void)
+bool power_on_usb(void)
 {
     return bsp_exp_io_get_level(BSP_PWR_VBUS_IN_DET) == 0;  // as the factory firmware reads it
 }
@@ -54,7 +54,7 @@ static void value_of(item_t it, char *buf, size_t n)
         snprintf(buf, n, "%s", !net_configured() ? "Not set up" : (net_connected() ? net_ip() : "Connecting"));
         break;
     case S_BATTERY:
-        snprintf(buf, n, "%d%%%s", bsp_battery_get_percent(), on_usb() ? ", on USB" : "");
+        snprintf(buf, n, "%d%%%s", bsp_battery_get_percent(), power_on_usb() ? ", on USB" : "");
         break;
     default:        buf[0] = '\0'; break;
     }
@@ -198,7 +198,7 @@ static void on_input(input_event_t ev)
     case S_POWER:
         if (confirming != S_POWER) {
             confirming = S_POWER;
-        } else if (on_usb()) {
+        } else if (power_on_usb()) {
             // With USB connected the board keeps power whatever we do.
             confirming = S_COUNT;
             notice = "Unplug USB first";

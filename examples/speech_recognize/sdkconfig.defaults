@@ -91,3 +91,9 @@ CONFIG_AUDIO_ENCODER_PCM_SUPPORT=n
 CONFIG_AUDIO_ENCODER_SBC_SUPPORT=n
 CONFIG_AUDIO_ENCODER_LC3_SUPPORT=n
 CONFIG_AUDIO_ENCODER_G722_SUPPORT=n
+
+# A feed of long messages is taller than the 8191 pixels 16 bit coordinates allow
+CONFIG_LV_USE_LARGE_COORD=y
+
+# Build for speed. The default is for debugging, and drawing is far slower
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

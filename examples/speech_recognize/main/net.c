@@ -4,8 +4,10 @@
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
+#include "esp_netif_sntp.h"
 #include "mdns.h"
 #include "net.h"
+#include "alarm.h"
 #include "api.h"
 
 static const char *TAG = "net";
@@ -31,6 +33,11 @@ const char *net_ip(void)
 const char *net_hostname(void)
 {
     return CONFIG_WATCHER_HOSTNAME;
+}
+
+static void on_time_synced(struct timeval *tv)
+{
+    alarm_time_synced();
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -86,6 +93,11 @@ void net_start(void)
     // so keep the radio awake.
     esp_wifi_set_ps(WIFI_PS_NONE);
     ESP_LOGI(TAG, "Joining Wi-Fi network \"%s\"", CONFIG_WATCHER_WIFI_SSID);
+
+    // Real time from the network, so messages keep their age across restarts.
+    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    sntp.sync_cb = on_time_synced;
+    esp_netif_sntp_init(&sntp);
 
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(CONFIG_WATCHER_HOSTNAME);

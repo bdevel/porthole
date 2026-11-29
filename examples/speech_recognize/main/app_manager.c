@@ -5,7 +5,9 @@
 #include "iot_button.h"
 #include "iot_knob.h"
 #include "sensecap-watcher.h"
+#include "alarm.h"
 #include "app.h"
+#include "apps.h"
 
 static const char *TAG = "apps";
 
@@ -15,11 +17,22 @@ static int selected;
 static const app_t *active;  // NULL on the home screen
 
 static QueueHandle_t input_q;
-static bool (*input_hook)(input_event_t ev);
+static bool (*input_hooks[4])(input_event_t ev);  // in order of importance
+static int hook_count;
+
+static bool run_hooks(input_event_t ev)
+{
+    for (int i = 0; i < hook_count; i++) {
+        if (input_hooks[i](ev)) {
+            return true;
+        }
+    }
+    return false;
+}
 static volatile bool pressed;
 
 // Home screen widgets
-static lv_obj_t *home_icon, *home_prev, *home_next, *home_name, *home_dots;
+static lv_obj_t *home_icon, *home_prev, *home_next, *home_name, *home_dots, *home_status;
 
 /* ---------- input ---------- */
 
@@ -91,10 +104,41 @@ static void home_refresh(void)
     }
 
     char dots[32] = "";
-    for (int i = 0; i < app_count && i < 8; i++) {
+    for (int i = 0; i < app_count && i < 12; i++) {
         strcat(dots, i == selected ? LV_SYMBOL_BULLET " " : "- ");
     }
     lv_label_set_text(home_dots, dots);
+}
+
+// The line at the top: the time, if it is known, and the battery.
+static void show_status(void)
+{
+    static int percent = -1, age;
+    if (percent < 0 || ++age >= 30) {  // reading it is slow, and it changes slowly
+        percent = bsp_battery_get_percent();
+        age = 0;
+    }
+    const char *battery = percent > 85 ? LV_SYMBOL_BATTERY_FULL : percent > 60 ? LV_SYMBOL_BATTERY_3
+                          : percent > 35 ? LV_SYMBOL_BATTERY_2 : percent > 10 ? LV_SYMBOL_BATTERY_1
+                          : LV_SYMBOL_BATTERY_EMPTY;
+    char t[16] = "", text[64];
+    const char *suffix = "";
+    struct tm now;
+    if (clock_local(&now)) {
+        clock_format(now.tm_hour, now.tm_min, t, sizeof(t), &suffix);
+    }
+    snprintf(text, sizeof(text), "%s%s%s%s%s %d%%%s", t, suffix[0] ? " " : "", suffix, t[0] ? "    " : "", battery,
+             percent, power_on_usb() ? " " LV_SYMBOL_CHARGE : "");
+    if (strcmp(lv_label_get_text(home_status), text) != 0) {
+        lv_label_set_text(home_status, text);
+    }
+}
+
+static void status_cb(lv_timer_t *t)
+{
+    if (active == NULL) {
+        show_status();
+    }
 }
 
 static lv_obj_t *new_screen(void)
@@ -124,10 +168,11 @@ static void go_home(void)
 
     lv_obj_t *scr = new_screen();
 
-    lv_obj_t *title = lv_label_create(scr);
-    lv_label_set_text(title, "Watcher");
-    lv_obj_set_style_text_color(title, COLOR_DIM, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 50);
+    home_status = lv_label_create(scr);
+    lv_obj_set_style_text_font(home_status, FONT_BODY, 0);
+    lv_obj_set_style_text_color(home_status, COLOR_DIM, 0);
+    lv_obj_align(home_status, LV_ALIGN_TOP_MID, 0, 46);
+    show_status();
 
     home_icon = icon_obj_create(scr, 170, ICON_STOP, COLOR_TEXT);
     lv_obj_align(home_icon, LV_ALIGN_CENTER, 0, -25);
@@ -189,7 +234,7 @@ static void dispatch_cb(lv_timer_t *t)
 {
     input_event_t ev;
     while (xQueueReceive(input_q, &ev, 0) == pdTRUE) {
-        if (input_hook && input_hook(ev)) {
+        if (run_hooks(ev)) {
             continue;  // an overlay such as a question took it
         }
         if (active == NULL) {
@@ -212,6 +257,7 @@ void app_manager_start(const app_t *const *list, int count)
     lvgl_port_lock(0);
     go_home();
     lv_timer_create(dispatch_cb, 20, NULL);
+    lv_timer_create(status_cb, 1000, NULL);
     lvgl_port_unlock();
 }
 
@@ -243,9 +289,10 @@ void app_manager_inject(input_event_t ev)
     post(ev);
 }
 
-void app_manager_set_input_hook(bool (*hook)(input_event_t ev))
+void app_manager_add_input_hook(bool (*hook)(input_event_t ev))
 {
-    input_hook = hook;
+    assert(hook_count < 4);
+    input_hooks[hook_count++] = hook;
 }
 
 void app_manager_show(const app_t *app)

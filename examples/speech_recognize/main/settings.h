@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 // User settings, kept in /sdcard/settings.txt (the flash near the factory
@@ -17,6 +18,20 @@ void settings_set_light(int percent);
 
 int settings_screen(void);        // display backlight, 10 to 100 percent
 void settings_set_screen(int percent);
+
+bool settings_clock_24h(void);
+void settings_set_clock_24h(bool on);
+bool settings_alarm_on(void);
+int settings_alarm_minutes(void);   // after midnight, local time
+void settings_set_alarm(bool on, int minutes);
+int settings_timer_seconds(void);   // what the countdown timer is set to
+void settings_set_timer_seconds(int seconds);
+int settings_drive_best(void);      // best score in Night Drive
+void settings_set_drive_best(int score);
+int settings_pairs_best(void);      // fewest tries in Animal Pairs, 0 if none yet
+void settings_set_pairs_best(int tries);
+bool settings_rtc_set(void);        // this firmware has set the clock chip
+void settings_set_rtc_set(bool set);
 
 // Where to send voice from the Watcher (http://mac:8787/voice), set by
 // `watcher listen` on the computer. "" when nothing is listening.

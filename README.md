@@ -29,12 +29,23 @@ The default firmware (`examples/speech_recognize`) opens on a home screen. Turn 
 | App | What it does |
 | --- | --- |
 | Messages | Messages, pictures, voice and questions sent over Wi-Fi. Hold the knob to talk to your Mac. See [MESSAGES.md](MESSAGES.md). |
-| Recorder | Hold to record, let go to hear it. Recordings are saved to the SD card and listed: turn to pick one, click to play. |
-| Camera | Live preview, click to take a photo. |
-| Photos | Turn to browse photos, hold for a menu with Delete. |
+| Recorder | Hold to record, let go to hear it. Recordings are saved to the SD card and listed by number, with the date and time if the clock was set: turn to pick one, click to play. |
+| Camera | Live preview, mirrored so it moves the way you do. Click to take a photo. Saved photos are not mirrored, so text in them reads normally. |
+| Photos | Turn to browse photos. Click to show or hide the details (number, file name, date and size). Hold for a menu with Delete. |
 | Sounds | Speaker tests and alert tones. |
-| Radio | Internet radio: KUOW, KNKX and C89.5. Turn to choose, click to play. While playing, turn for volume. It keeps playing in the background. To add a station, add a line to `radio_stations` in `main/radio.c` (MP3 or AAC over plain http). |
+| Radio | Internet radio: KUOW, KNKX, C89.5, Warm 106.9, Jack 96.5, Northwest Newsradio and Seattle Sports 710. Turn to choose, click to play. While playing, turn for volume. It keeps playing in the background. To add a station, add a line to `radio_stations` in `main/radio.c` (MP3 or AAC over plain http). |
+| Clock | Digital numbers only. Turn for four pages. **Clock:** click for 12 or 24 hour time. **Alarm:** dim red on black, for next to the bed. Click to set the hour, the minutes and on or off, or hold to turn it on or off. **Stopwatch:** click to start and stop, hold to reset. **Timer:** click to start and pause. Hold to set it, or to reset it once it has started. |
+| Draw | Draw with a finger. Turn for brush size, click for colour, hold for a menu with Save to Photos and Clear. The top line shows where it sees your finger, and how many positions a second it reports. |
+| Games | **Night Drive:** turn to steer up and down, and stay clear of everything else. You have three cars, and passing something closely is worth 25 points. The dots along the bottom edge show your speed, which climbs quickly at first and then eases towards 100 mph. Click to pause. When it is paused or over, hold to go back to the list. **Animal Pairs:** a memory game. Tap a tile to turn it over, or turn to choose one and click. Find all 8 pairs in as few tries as you can. Hold to go back to the list. To add a game, write a `game_t` (see `main/games.h`) and list it in `main/app_games.c`. |
 | Settings | Volume, LED and screen brightness, Wi-Fi and battery, restart and power off. |
+
+The alarm rings whatever app is open, every day at the time you set. It plays soft, rising bells that start very quietly and take a minute to reach full volume (your volume setting, or 80 if that is lower). To hear a shorter version, play Wake up in Sounds. Click to snooze for 9 minutes, or hold to stop it. The Watcher has to be switched on for it to ring.
+
+The timer keeps counting whatever app is open and also rings over all of them, at volume 70 or more. Click to stop it. If the radio was playing, it comes back on. The timer does not survive a restart.
+
+The home screen shows the time (once it is known) and the battery at the top.
+
+The time comes from the network, and the clock chip keeps it across restarts, even without Wi-Fi. Run `make timezone` and then `make flash` to give the Watcher your computer's time zone (`make wifi` does this too). Without it, the clock shows UTC.
 
 ### Install ESP IDF
 
