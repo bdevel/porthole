@@ -27,8 +27,10 @@ static const char *TAG = "voice";
 #define SHOW_AFTER_MS  (250)   // a press shorter than this is a click
 #define MIN_MS         (400)
 #define REPLY_MAX      (4096)
+#define SILENT_PEAK    (300)   // quieter than this and nobody was talking
 
 static TaskHandle_t task;
+static const voice_user_t *volatile wanted;  // who the next recording is for
 static uint8_t *pcm;
 static volatile int level;
 
@@ -99,7 +101,7 @@ static void overlay_close(void)
 
 // Records while the knob is held. Returns the number of bytes, 0 if it was a
 // click. Shows the overlay once the press is clearly a hold.
-static size_t record(void)
+static size_t record(const voice_user_t *user)
 {
     const size_t capacity = BYTES_PER_SEC * MAX_SEC;
     int64_t t0 = esp_timer_get_time();
@@ -120,7 +122,7 @@ static size_t record(void)
         level = LV_MIN(100, peak * 100 / 12000);
         len += got;
         if (!shown && esp_timer_get_time() - t0 > SHOW_AFTER_MS * 1000) {
-            overlay_show("Listening", "Let go to send to your Mac", true);
+            overlay_show(user->title, user->hint, true);
             shown = true;
         }
     }
@@ -133,8 +135,7 @@ static size_t record(void)
 
 /* ---------- sending ---------- */
 
-// POSTs the recording as a WAV. On success fills text with the transcript.
-static esp_err_t post_voice(const uint8_t *data, size_t len, char *text, size_t text_len, char *who, size_t who_len)
+esp_http_client_handle_t voice_post(const char *url, const uint8_t *data, size_t len, int *status)
 {
     struct __attribute__((packed)) {
         char riff[4]; uint32_t riff_size; char wave[4];
@@ -147,33 +148,51 @@ static esp_err_t post_voice(const uint8_t *data, size_t len, char *text, size_t 
     };
 
     esp_http_client_config_t cfg = {
-        .url = settings_listener(),
+        .url = url,
         .method = HTTP_METHOD_POST,
-        .timeout_ms = 60000,  // the computer transcribes before it answers
+        .timeout_ms = 60000,  // the computer works before it answers
     };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (c == NULL) {
-        return ESP_FAIL;
+        return NULL;
     }
     char auth[96];
     snprintf(auth, sizeof(auth), "Bearer %s", CONFIG_WATCHER_API_TOKEN);
     esp_http_client_set_header(c, "Authorization", auth);
     esp_http_client_set_header(c, "Content-Type", "audio/wav");
 
-    esp_err_t err = esp_http_client_open(c, sizeof(h) + len);
-    if (err == ESP_OK) {
-        bool ok = esp_http_client_write(c, (const char *)&h, sizeof(h)) == sizeof(h);
-        for (size_t sent = 0; ok && sent < len;) {
-            int n = esp_http_client_write(c, (const char *)data + sent, LV_MIN(len - sent, 8192));
-            ok = n > 0;
-            sent += n > 0 ? n : 0;
-        }
-        err = ok ? ESP_OK : ESP_FAIL;
+    bool ok = esp_http_client_open(c, sizeof(h) + len) == ESP_OK &&
+              esp_http_client_write(c, (const char *)&h, sizeof(h)) == sizeof(h);
+    for (size_t sent = 0; ok && sent < len;) {
+        int n = esp_http_client_write(c, (const char *)data + sent, LV_MIN(len - sent, 8192));
+        ok = n > 0;
+        sent += n > 0 ? n : 0;
     }
+    if (!ok) {
+        voice_post_end(c);
+        return NULL;
+    }
+    esp_http_client_fetch_headers(c);
+    *status = esp_http_client_get_status_code(c);
+    return c;
+}
+
+void voice_post_end(esp_http_client_handle_t c)
+{
+    if (c) {
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+}
+
+// Sends the recording to be turned into text. On success fills text with it.
+static esp_err_t post_voice(const uint8_t *data, size_t len, char *text, size_t text_len, char *who, size_t who_len)
+{
+    int status = 0;
+    esp_http_client_handle_t c = voice_post(settings_listener(), data, len, &status);
+    esp_err_t err = c ? ESP_OK : ESP_FAIL;
     char *body = NULL;
     if (err == ESP_OK) {
-        esp_http_client_fetch_headers(c);
-        int status = esp_http_client_get_status_code(c);
         body = calloc(1, REPLY_MAX + 1);
         int n = body ? esp_http_client_read_response(c, body, REPLY_MAX) : 0;
         if (status != 200 || n <= 0) {
@@ -193,15 +212,58 @@ static esp_err_t post_voice(const uint8_t *data, size_t len, char *text, size_t 
         cJSON_Delete(j);
     }
     free(body);
-    esp_http_client_close(c);
-    esp_http_client_cleanup(c);
+    voice_post_end(c);
     return err;
 }
+
+// Hold to talk in Messages.
+static void send_to_chat(const uint8_t *clip, size_t clip_len, bool silent)
+{
+    if (!net_connected() || !settings_listener()[0]) {
+        overlay_show("No Mac listening", net_connected() ? "Run tools/watcher listen on your Mac."
+                                                          : "The Watcher is not on Wi-Fi.", false);
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        overlay_close();
+        return;
+    }
+    ESP_LOGI(TAG, "Sending %u ms to %s", (unsigned)(clip_len * 1000 / BYTES_PER_SEC), settings_listener());
+    overlay_show("Sending", "Your Mac is turning it into text", false);
+
+    message_in_t *m = calloc(1, sizeof(*m));
+    char who[MSG_FROM_LEN] = "Mac";
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t err = m ? post_voice(clip, clip_len, m->text, sizeof(m->text), who, sizeof(who)) : ESP_ERR_NO_MEM;
+    ESP_LOGI(TAG, "Listener took %d ms: %s", (int)((esp_timer_get_time() - t0) / 1000), esp_err_to_name(err));
+    overlay_close();
+    if (m == NULL) {
+        return;
+    }
+    if (err != ESP_OK) {
+        strlcpy(m->title, "Not sent", sizeof(m->title));
+        snprintf(m->text, sizeof(m->text), "Could not reach the listener at %s. Is tools/watcher listen running?",
+                 settings_listener());
+    } else if (m->text[0] == '\0') {
+        strlcpy(m->text, "(Nothing was heard.)", sizeof(m->text));
+    }
+    snprintf(m->from, sizeof(m->from), "You, to %.31s", who);
+    // Keep the recording with the transcript so you can hear what was heard.
+    m->pcm = heap_caps_malloc(clip_len, MALLOC_CAP_SPIRAM);
+    if (m->pcm) {
+        memcpy(m->pcm, clip, clip_len);
+        m->pcm_samples = clip_len / 2;
+        m->pcm_rate = RATE;
+    }
+    messages_add(m, "none");
+    free(m);
+}
+
+static const voice_user_t chat = { "Listening", "Let go to send to your Mac", send_to_chat };
 
 static void voice_task(void *arg)
 {
     while (1) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const voice_user_t *user = wanted;
         if (recorder_busy() || !input_is_pressed()) {
             continue;
         }
@@ -209,59 +271,27 @@ static void voice_task(void *arg)
         radio_stop_and_wait();
         vTaskDelay(pdMS_TO_TICKS(30));  // let a playing sound let go of the speaker
 
-        size_t len = record();
-        if (len == 0) {
-            overlay_close();  // a click, not a hold
-            continue;
-        }
-        if (!net_connected() || !settings_listener()[0]) {
-            overlay_show("No Mac listening", net_connected() ? "Run tools/watcher listen on your Mac."
-                                                              : "The Watcher is not on Wi-Fi.", false);
-            vTaskDelay(pdMS_TO_TICKS(3000));
-            overlay_close();
-            continue;
-        }
-
-        audio_fx_result_t fx = audio_fx_normalize((int16_t *)pcm, len / 2, RATE, true);
-        const uint8_t *clip = pcm + fx.start * 2;
-        size_t clip_len = fx.count * 2;
-        ESP_LOGI(TAG, "Sending %u ms to %s", (unsigned)(clip_len * 1000 / BYTES_PER_SEC), settings_listener());
-        overlay_show("Sending", "Your Mac is turning it into text", false);
-
-        message_in_t *m = calloc(1, sizeof(*m));
-        char who[MSG_FROM_LEN] = "Mac";
-        int64_t t0 = esp_timer_get_time();
-        esp_err_t err = m ? post_voice(clip, clip_len, m->text, sizeof(m->text), who, sizeof(who)) : ESP_ERR_NO_MEM;
-        ESP_LOGI(TAG, "Listener took %d ms: %s", (int)((esp_timer_get_time() - t0) / 1000), esp_err_to_name(err));
+        size_t len = record(user);
         overlay_close();
-        if (m == NULL) {
-            continue;
+        if (len == 0) {
+            continue;  // a click, not a hold
         }
-        if (err != ESP_OK) {
-            strlcpy(m->title, "Not sent", sizeof(m->title));
-            snprintf(m->text, sizeof(m->text), "Could not reach the listener at %s. Is tools/watcher listen running?",
-                     settings_listener());
-        } else if (m->text[0] == '\0') {
-            strlcpy(m->text, "(Nothing was heard.)", sizeof(m->text));
-        }
-        snprintf(m->from, sizeof(m->from), "You, to %.31s", who);
-        // Keep the recording with the transcript so you can hear what was heard.
-        m->pcm = heap_caps_malloc(clip_len, MALLOC_CAP_SPIRAM);
-        if (m->pcm) {
-            memcpy(m->pcm, clip, clip_len);
-            m->pcm_samples = clip_len / 2;
-            m->pcm_rate = RATE;
-        }
-        messages_add(m, "none");
-        free(m);
+        audio_fx_result_t fx = audio_fx_normalize((int16_t *)pcm, len / 2, RATE, true);
+        user->on_clip(pcm + fx.start * 2, fx.count * 2, fx.peak_before < SILENT_PEAK);
+    }
+}
+
+void voice_press_for(const voice_user_t *user)
+{
+    if (task) {
+        wanted = user;
+        xTaskNotifyGive(task);
     }
 }
 
 void voice_press(void)
 {
-    if (task) {
-        xTaskNotifyGive(task);
-    }
+    voice_press_for(&chat);
 }
 
 void voice_init(void)
@@ -271,6 +301,6 @@ void voice_init(void)
         ESP_LOGE(TAG, "No memory for hold to talk");
         return;
     }
-    BaseType_t ok = xTaskCreateWithCaps(voice_task, "voice", 6144, NULL, 5, &task, MALLOC_CAP_SPIRAM);
+    BaseType_t ok = xTaskCreateWithCaps(voice_task, "voice", 8192, NULL, 5, &task, MALLOC_CAP_SPIRAM);
     assert(ok == pdPASS);
 }

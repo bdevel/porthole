@@ -4,6 +4,7 @@
 // yet. It is kept for trying on device speech recognition later.
 
 #include <dirent.h>
+#include <math.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +42,12 @@ static const char *TAG = "main";
 
 // Set to 1 to run a self test at startup that goes through every app without
 // touching the knob, and logs what happens. Watch it with `make monitor`.
-// 9 plays both games, and logs pictures of them.
+// 10 tests Translate. It needs `watcher listen` running, and speech to
+// translate (16 kHz mono 16 bit samples, with no header) served by that
+// computer as http://<computer>:8799/0.pcm to 3.pcm, one for each direction.
+// Nothing the microphone hears is sent or kept.
+// 9 takes about 5 minutes. Let it finish, as it only puts your best scores back
+// at the end. It plays the games, and logs pictures of them.
 // 8 logs pictures of the newer screens (never messages, photos or the camera),
 // and tests the timer, saved message pictures and Night Drive.
 // 7 saves a drawing and deletes it again, and briefly rings a real alarm.
@@ -109,7 +115,7 @@ static void self_test(void)
     app_manager_inject(INPUT_CLICK);
     wait_ms(1500);
     ESP_LOGI(TAG, "Self test: settings, scroll through the rows");
-    app_manager_open(9);
+    app_manager_open(10);
     for (int i = 0; i < 6; i++) {
         wait_ms(300);
         app_manager_inject(INPUT_ROTATE_RIGHT);
@@ -368,6 +374,115 @@ static void screens_test(void)
     log_memory("after the screens test");
 }
 
+static uint8_t *fetch(const char *url, size_t *len)
+{
+    const size_t cap = 32000 * 30;
+    uint8_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    esp_http_client_config_t cfg = { .url = url, .timeout_ms = 8000 };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    *len = 0;
+    if (buf && esp_http_client_open(c, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(c);
+        int n;
+        while (esp_http_client_get_status_code(c) == 200 && *len < cap &&
+               (n = esp_http_client_read(c, (char *)buf + *len, LV_MIN(cap - *len, 8192))) > 0) {
+            *len += n;
+        }
+    }
+    voice_post_end(c);
+    return buf;
+}
+
+static volatile int test_clip_ms = -1;
+
+static void test_clip_cb(const uint8_t *clip, size_t len, bool silent)
+{
+    test_clip_ms = (int)(len / 32);  // only how long it is
+}
+
+static void translate_test_task(void *arg)
+{
+    const char *heard, *text, *error;
+    while (!net_connected()) {
+        wait_ms(500);
+    }
+    wait_ms(6000);
+
+    // The microphone, with the recording thrown away.
+    static const voice_user_t nobody = { "Listening", "Only a test", test_clip_cb };
+    app_manager_go_home();
+    app_manager_inject(INPUT_PRESS_DOWN);
+    voice_press_for(&nobody);
+    wait_ms(1500);
+    app_manager_inject(INPUT_PRESS_UP);
+    wait_ms(1000);
+    ESP_LOGI(TAG, "Translate test: the microphone recorded %d ms (up to about 1500 expected, less any silence cut off)",
+             test_clip_ms);
+
+    app_manager_open(9);
+    wait_ms(500);
+    static const char *const prompts[] = { "prompt-en-vi", "prompt-vi-en", "prompt-en-es", "prompt-es-en" };
+    for (int i = 0; i < 4; i++) {
+        snapshot(prompts[i]);
+        press(INPUT_ROTATE_RIGHT, 1, 300);
+    }
+
+    static uint8_t zeros[32000];
+    translate_test(0, zeros, sizeof(zeros), true);
+    translate_test_result(0, &heard, &text, &error);
+    ESP_LOGI(TAG, "Translate test: silence on the Watcher: %s", error);
+    translate_test(0, zeros, sizeof(zeros), false);
+    translate_test_result(0, &heard, &text, &error);
+    ESP_LOGI(TAG, "Translate test: silence on the Mac: %s", error);
+    snapshot("no-speech");
+
+    static const char *const results[] = { "result-en-vi", "result-vi-en", "result-en-es", "result-es-en" };
+    char host[170], url[200];
+    for (int i = 0; i < 4; i++) {
+        strlcpy(host, settings_listener(), sizeof(host));
+        char *colon = strrchr(host, ':');
+        if (colon == NULL) {
+            ESP_LOGE(TAG, "Translate test: no listener");
+            break;
+        }
+        *colon = '\0';
+        snprintf(url, sizeof(url), "%s:8799/%d.pcm", host, i);
+        size_t len;
+        uint8_t *clip = fetch(url, &len);
+        ESP_LOGI(TAG, "Translate test: direction %d, %d ms of speech", i, (int)(len / 32));
+        int64_t t0 = esp_timer_get_time();
+        translate_test(i, clip, len, false);
+        int ms = (int)((esp_timer_get_time() - t0) / 1000);
+        heap_caps_free(clip);
+        bool voice = translate_test_result(i, &heard, &text, &error);
+        wait_ms(700);
+        ESP_LOGI(TAG, "Translate test: %d ms, voice %d, playing %d, \"%s\" -> \"%s\" %s", ms, voice,
+                 sounds_clip_active(), heard, text, error);
+        snapshot(results[i]);
+        if (i == 0) {
+            for (int t = 0; t < 100 && sounds_clip_active(); t++) {
+                wait_ms(100);
+            }
+            press(INPUT_CLICK, 1, 500);
+            bool again = sounds_clip_active();
+            press(INPUT_CLICK, 1, 700);
+            ESP_LOGI(TAG, "Translate test: click to replay %d, click to stop %d (1 and 0 expected)", again,
+                     sounds_clip_active());
+        }
+        press(INPUT_ROTATE_RIGHT, 1, 600);
+        ESP_LOGI(TAG, "Translate test: after turning, playing %d (0 expected)", sounds_clip_active());
+    }
+    press(INPUT_CLICK, 1, 600);  // back round to the first
+    ESP_LOGI(TAG, "Translate test: the first one can still be replayed: %d (1 expected)", sounds_clip_active());
+    app_manager_go_home();
+    wait_ms(800);
+    ESP_LOGI(TAG, "Translate test: after leaving, playing %d (0 expected)", sounds_clip_active());
+    ESP_LOGI(TAG, "Translate test: least free stack %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    snapshot("home");
+    log_memory("after the translate test");
+    vTaskSuspend(NULL);  // deleting it would leak its stack
+}
+
 // Taps a tile, through the same event that a finger causes.
 static void tap_tile(int tile)
 {
@@ -376,9 +491,204 @@ static void tap_tile(int tile)
     lvgl_port_unlock();
 }
 
+// Plays from the list, with Animal Pairs selected.
+static void sheepdog_test(void)
+{
+    herd_t *h = game_sheepdog_state();
+    press(INPUT_ROTATE_RIGHT, 1, 500);
+    snapshot("list-sheepdog");
+    press(INPUT_CLICK, 1, 2000);
+    snapshot("sheep-day1");
+    float dog = h->dog;
+    for (int i = 0; i < 12; i++) {
+        app_manager_inject(INPUT_ROTATE_RIGHT);
+        wait_ms(60);
+    }
+    wait_ms(800);
+    ESP_LOGI(TAG, "Games test: the dog moved %d degrees (about 108 expected)", (int)((h->dog - dog) * 57.3f));
+    press(INPUT_PRESS_DOWN, 1, 0);
+    bool barked = h->bark_wait_s > 0;
+    float wait_was = h->bark_wait_s;
+    app_manager_inject(INPUT_PRESS_UP);
+    press(INPUT_PRESS_DOWN, 1, 0);
+    app_manager_inject(INPUT_PRESS_UP);
+    ESP_LOGI(TAG, "Games test: barked %d, a second bark was refused %d (1 and 1 expected)", barked,
+             h->bark_wait_s < wait_was);
+    wait_ms(3000);
+    lvgl_port_lock(0);
+    lv_event_send(lv_obj_get_child(lv_obj_get_child(lv_scr_act(), 0), 0), LV_EVENT_PRESSED, NULL);
+    lvgl_port_unlock();
+    ESP_LOGI(TAG, "Games test: a tap barked %d (1 expected)", h->bark_wait_s > 2);
+    wait_ms(3000);
+    press(INPUT_LONG_PRESS, 1, 1000);
+    float left = h->left_s;
+    wait_ms(1000);
+    ESP_LOGI(TAG, "Games test: paused %d (1 expected)", left == h->left_s);
+    press(INPUT_CLICK, 1, 500);
+
+    lvgl_port_lock(0);
+    h->left_s = h->day_s * 0.22f;  // evening, with two sheep put inside the pen
+    h->sheep[0].x = h->sheep[1].x = 10;
+    h->sheep[0].y = h->sheep[1].y = 10;
+    lvgl_port_unlock();
+    wait_ms(2500);
+    ESP_LOGI(TAG, "Games test: %d of %d home (at least 2 expected)", h->home, h->count);
+    snapshot("sheep-evening");
+    lvgl_port_lock(0);
+    for (int i = 0; i < h->count; i++) {
+        h->sheep[i].x = h->sheep[i].y = 5;
+    }
+    lvgl_port_unlock();
+    wait_ms(1500);
+    snapshot("sheep-all-home");
+    press(INPUT_CLICK, 1, 1000);
+    ESP_LOGI(TAG, "Games test: day %d with %d sheep (2 and 6 expected)", h->day, h->count);
+    for (int dir = 1; dir >= -1; dir -= 2) {  // all the way round each way, checking which way the dog looks
+        int wrong = 0;
+        for (int i = 0; i < 40; i++) {
+            app_manager_inject(dir > 0 ? INPUT_ROTATE_RIGHT : INPUT_ROTATE_LEFT);
+            wait_ms(60);
+            wrong += i > 4 && cosf(h->dog_face - (h->dog + dir * 1.5708f)) < 0.8f;
+        }
+        ESP_LOGI(TAG, "Games test: turning %s, the dog looked the wrong way %d times (0 expected)",
+                 dir > 0 ? "clockwise" : "anticlockwise", wrong);
+    }
+    static const char *const names[] = { "", "day1", "day2", "day3", "day4", "day5", "day6", "day7" };
+    for (int day = 1; day <= 7; day++) {
+        lvgl_port_lock(0);
+        game_sheepdog_test_day(day);
+        h->wolf.wait_s = day == 3 ? 0 : h->wolf.wait_s;
+        lvgl_port_unlock();
+        wait_ms(day == 3 ? 2600 : 1200);
+        snapshot(names[day]);
+        if (day == 3) {
+            lvgl_port_lock(0);
+            int points = h->score;
+            h->wolf = (herd_wolf_t){ .state = WOLF_COMING, .angle = h->dog, .ring = 140, .wait_s = 10 };
+            lvgl_port_unlock();
+            wait_ms(400);
+            ESP_LOGI(TAG, "Games test: the wolf ran off %d, for %d points (1 and 15 expected)",
+                     h->wolf.state == WOLF_LEAVING || h->wolf.state == WOLF_AWAY, h->score - points);
+            lvgl_port_lock(0);
+            for (int i = 0; i < 3; i++) {
+                h->sheep[i].x = h->sheep[i].y = 5;
+            }
+            lvgl_port_unlock();
+            wait_ms(500);
+            lvgl_port_lock(0);
+            int home = h->home;
+            h->dog = h->dog_target = h->gate + 3.1416f;
+            h->wolf = (herd_wolf_t){ .state = WOLF_COMING, .angle = h->gate, .ring = 76, .wait_s = 10, .to_pen = true };
+            lvgl_port_unlock();
+            wait_ms(600);
+            ESP_LOGI(TAG, "Games test: the wolf let out %d of %d (2 of at least 3 expected)", h->got_out, home);
+        }
+    }
+    lvgl_port_lock(0);
+    h->left_s = 1;
+    lvgl_port_unlock();
+    wait_ms(2500);
+    snapshot("sheep-sunset");
+    press(INPUT_LONG_PRESS, 1, 800);
+}
+
+// Plays from the list, with Sheepdog selected. Follows the flowers with the
+// knob, like a player would.
+static void hummingbird_test(void)
+{
+    nectar_t *g = game_hummingbird_state();
+    press(INPUT_ROTATE_RIGHT, 1, 500);
+    snapshot("list-hummingbird");
+    press(INPUT_CLICK, 1, 1000);
+    bool sipping = false;
+    int emptied = 0, chain = 0;
+    for (int i = 0; i < 450 && g->energy > 0; i++) {  // about 45 s
+        lvgl_port_lock(0);
+        int next = -1;
+        for (int k = 0; k < NECTAR_FLOWERS; k++) {
+            const flower_t *f = &g->flowers[k];
+            if (f->used && f->nectar > 0 && f->open_s > 0.5f && f->x > NECTAR_BEAK_X - 12 && f->x < 400 &&
+                (next < 0 || f->x < g->flowers[next].x)) {
+                next = k;
+            }
+        }
+        float aim = next >= 0 ? g->flowers[next].y : g->target;
+        for (int k = 0; k < NECTAR_BLOCKS; k++) {
+            const block_t *b = &g->blocks[k];
+            if (b->used && b->kind != BLOCK_BEE && b->x + b->w > NECTAR_BIRD_X - 22 && b->x < 330) {
+                aim = b->kind == BLOCK_WILLOW ? LV_MAX(aim, b->y + 8) : LV_MIN(aim, b->y - 28);
+            }
+        }
+        float off = aim - g->target;
+        bool snap = g->sipping >= 0 && !sipping && g->time_s > 12;
+        emptied += g->chain > chain;
+        chain = g->chain;
+        lvgl_port_unlock();
+        if (fabsf(off) > 7) {
+            app_manager_inject(off > 0 ? INPUT_ROTATE_RIGHT : INPUT_ROTATE_LEFT);
+        }
+        if (snap) {
+            sipping = true;
+            snapshot("bird-sipping");
+        }
+        wait_ms(100);
+    }
+    ESP_LOGI(TAG, "Games test: %d flowers emptied, %d in a row, score %d, %d energy after %d s", emptied, g->chain,
+             g->score, (int)g->energy, (int)g->time_s);
+    press(INPUT_CLICK, 1, 500);
+    float time_was = g->time_s;
+    wait_ms(500);
+    ESP_LOGI(TAG, "Games test: paused %d (1 expected)", time_was == g->time_s);
+    snapshot("bird-paused");
+    press(INPUT_CLICK, 1, 500);
+    static const char *const looks[] = { "bird-morning", "bird-afternoon", "bird-sunset", "bird-night" };
+    for (int look = 0; look < 4; look++) {
+        lvgl_port_lock(0);
+        g->time_s = look * 25 + 5;
+        g->safe_s = 0;
+        g->energy = 90 - look * 20;
+        g->until_next = 2000;
+        for (int k = 0; k < NECTAR_FLOWERS; k++) {
+            g->flowers[k] = (flower_t){ .used = k < 3, .nectar = 1, .open_s = 9, .x = 215 + k * 72, .color = k,
+                                        .base_y = 250 - k * 45, .y = 250 - k * 45, .size = (flower_size_t)k,
+                                        .kind = (flower_kind_t)(look % 3) };
+            g->blocks[k].used = false;
+        }
+        g->y = g->target = 130;
+        if (look % 2) {
+            g->blocks[0] = (block_t){ .used = true, .kind = look == 1 ? BLOCK_FENCE : BLOCK_BUSH, .x = 20, .y = 235, .w = look == 1 ? 74 : 92 };
+            g->blocks[1] = (block_t){ .used = true, .kind = BLOCK_BEE, .x = 250, .y = 110, .base_y = 110, .speed = 5 };
+        } else {
+            g->blocks[0] = (block_t){ .used = true, .kind = BLOCK_WILLOW, .x = 190, .y = 150, .w = 58 };
+            g->blocks[1] = (block_t){ .used = true, .kind = BLOCK_BUSH, .x = 20, .y = 240, .w = 92 };
+        }
+        lvgl_port_unlock();
+        wait_ms(250);
+        snapshot(looks[look]);
+    }
+    lvgl_port_lock(0);
+    for (int k = 0; k < NECTAR_BLOCKS; k++) {
+        g->blocks[k].used = false;
+    }
+    g->safe_s = 0;
+    g->energy = 60;
+    g->blocks[0] = (block_t){ .used = true, .kind = BLOCK_FENCE, .x = 150, .y = g->y - 10, .w = 74 };
+    lvgl_port_unlock();
+    wait_ms(700);
+    ESP_LOGI(TAG, "Games test: after flying into a fence, %d energy and blinking %d (under 50 and 1 expected)",
+             (int)g->energy, g->safe_s > 0);
+    lvgl_port_lock(0);
+    g->energy = 1;
+    lvgl_port_unlock();
+    wait_ms(4000);
+    snapshot("bird-nap");
+    press(INPUT_LONG_PRESS, 1, 800);
+}
+
 static void games_test(void)
 {
-    int drive_was = settings_drive_best(), pairs_was = settings_pairs_best();
+    int drive_was = settings_drive_best(), pairs_was = settings_pairs_best(), herd_was = settings_herd_best();
+    int nectar_was = settings_nectar_best();
     wait_ms(4000);
     app_manager_open(8);
     wait_ms(500);
@@ -422,10 +732,15 @@ static void games_test(void)
     press(INPUT_CLICK, 1, 500);
     ESP_LOGI(TAG, "Games test: new game, %d pairs left, %d tries (8 and 0 expected)", p->pairs_left, p->tries);
     press(INPUT_LONG_PRESS, 1, 500);
+    sheepdog_test();
+    hummingbird_test();
+    settings_set_nectar_best(nectar_was);
     settings_set_drive_best(drive_was);
     settings_set_pairs_best(pairs_was);
+    settings_set_herd_best(herd_was);
     settings_save();
-    ESP_LOGI(TAG, "Games test: your best scores are %d and %d", settings_drive_best(), settings_pairs_best());
+    ESP_LOGI(TAG, "Games test: your best scores are %d, %d, %d and %d", settings_drive_best(), settings_pairs_best(),
+             settings_herd_best(), settings_nectar_best());
     app_manager_go_home();
     log_memory("after the games test");
 }
@@ -920,6 +1235,7 @@ void app_main(void)
 
     lv_disp_t *disp = display_init();
     assert(disp != NULL);
+    fonts_init();  // before anything is drawn
     touch_init();
     settings_load();  // needs the SD card and the display
 
@@ -935,7 +1251,7 @@ void app_main(void)
     camera_init();  // only once the messages are loaded, see start_chip()
 
     static const app_t *const apps[] = { &app_messages, &app_recorder, &app_camera, &app_photos, &app_sounds, &app_radio, &app_clock,
-                                          &app_draw, &app_games, &app_settings };
+                                          &app_draw, &app_games, &app_translate, &app_settings };
     app_manager_start(apps, sizeof(apps) / sizeof(apps[0]));
 
     net_start();  // Wi-Fi and the API, if 'make wifi' has been run
@@ -950,6 +1266,9 @@ void app_main(void)
         scroll_test();
     } else if (SELF_TEST == 5) {
         clock_test();
+    } else if (SELF_TEST == 10) {
+        // Needs a bigger stack than this task has.
+        xTaskCreateWithCaps(translate_test_task, "test", 12 * 1024, NULL, 4, NULL, MALLOC_CAP_SPIRAM);
     } else if (SELF_TEST == 9) {
         games_test();
     } else if (SELF_TEST == 8) {

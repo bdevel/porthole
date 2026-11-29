@@ -18,6 +18,7 @@ extern const app_t app_radio;
 extern const app_t app_clock;
 extern const app_t app_draw;
 extern const app_t app_games;
+extern const app_t app_translate;
 
 // Background work each app needs before it is first opened.
 void recorder_init(void);
@@ -31,6 +32,11 @@ int64_t stopwatch_us(void);
 
 // True while USB power is connected.
 bool power_on_usb(void);
+
+// For self tests: translate a recording as if it had just been made, and read
+// the result. Returns whether there is a voice to play.
+void translate_test(int direction, const uint8_t *clip, size_t len, bool silent);
+bool translate_test_result(int direction, const char **heard, const char **translated, const char **error);
 
 // For self tests, with Messages open and LVGL locked. The first selects a
 // message with both voice and a picture, if there is one. The second opens the

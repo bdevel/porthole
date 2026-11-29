@@ -63,14 +63,9 @@ void app_manager_refresh_home(void);
 #define COLOR_BLUE   lv_color_hex(0x1E88E5)
 #define COLOR_AMBER  lv_color_hex(0xFFB300)
 
-#if LV_FONT_MONTSERRAT_28
-#define FONT_TITLE (&lv_font_montserrat_28)
-#else
-#define FONT_TITLE LV_FONT_DEFAULT
-#endif
-
-#if LV_FONT_MONTSERRAT_20
-#define FONT_BODY (&lv_font_montserrat_20)
-#else
-#define FONT_BODY LV_FONT_DEFAULT
-#endif
+// Montserrat, with Vietnamese and Spanish letters. Set up by fonts_init(),
+// which must run before anything is drawn.
+extern lv_font_t font_body, font_title;
+void fonts_init(void);
+#define FONT_TITLE (&font_title)   // 28 px
+#define FONT_BODY  (&font_body)    // 20 px

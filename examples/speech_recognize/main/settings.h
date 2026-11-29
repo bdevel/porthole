@@ -30,6 +30,10 @@ int settings_drive_best(void);      // best score in Night Drive
 void settings_set_drive_best(int score);
 int settings_pairs_best(void);      // fewest tries in Animal Pairs, 0 if none yet
 void settings_set_pairs_best(int tries);
+int settings_herd_best(void);       // best score in Sheepdog
+void settings_set_herd_best(int score);
+int settings_nectar_best(void);     // best score in Hummingbird
+void settings_set_nectar_best(int score);
 bool settings_rtc_set(void);        // this firmware has set the clock chip
 void settings_set_rtc_set(bool set);
 

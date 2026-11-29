@@ -297,14 +297,7 @@ static void start(lv_obj_t *parent)
     lv_obj_set_style_text_color(count, COLOR_DIM, 0);
     lv_obj_align(count, LV_ALIGN_TOP_MID, 0, 22);
 
-    panel = lv_label_create(parent);
-    lv_obj_set_style_text_font(panel, FONT_BODY, 0);
-    lv_obj_set_style_text_align(panel, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_color(panel, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(panel, LV_OPA_80, 0);
-    lv_obj_set_style_radius(panel, 24, 0);
-    lv_obj_set_style_pad_all(panel, 22, 0);
-    lv_obj_center(panel);
+    panel = game_panel(parent);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(panel, panel_touch_cb, LV_EVENT_CLICKED, NULL);
     new_game();

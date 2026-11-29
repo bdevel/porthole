@@ -165,6 +165,31 @@ Each thing you say goes to Claude Code (`claude -p`) with the fast model at low 
 tools/watcher listen --chat --yolo
 ```
 
+## Translate
+
+The **Translate** app on the Watcher turns speech in one language into speech in another:
+
+- English to Vietnamese, and Vietnamese to English
+- English to Spanish, and Spanish to English
+
+Turn to choose a direction, hold the knob, speak (for up to 30 seconds) and let go. The Watcher shows each step as it is ready: what it heard, then the translation, then it plays the voice. This takes about 5 to 12 seconds. Click to stop the voice or to hear it again. The translation is at the top and what was heard is under it, so drag long text with a finger. Each direction keeps its last translation until the Watcher restarts. When it expects Vietnamese or Spanish, the screen says so in that language, so you can hand it to the other person.
+
+`tools/watcher listen` does the work, with or without `--chat`, and never needs `--yolo`. If the listener was already running when you updated, restart it. It needs a speech model that knows every language (574 MB), as the one for hold to talk only knows English:
+
+```sh
+curl -L -o ~/.local/share/whisper/ggml-large-v3-turbo-q5_0.bin \
+     https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+```
+
+- **Voices:** macOS `say` speaks the translation, with Linh for Vietnamese and Paulina for Spanish. Use others with, for example, `--voices vi=Linh,es=Mónica`. `say -v '?'` lists the ones you have, and System Settings has more under Accessibility.
+- **Privacy:** speech to text and the voice run on your Mac. The text goes to Claude to be translated. Recordings to translate are deleted straight away, and the text is not saved or printed. The last translation stays in the Watcher's memory until you translate something else in that direction or restart it.
+- **Safety:** Claude gets no tools and none of your settings, so nothing anyone says can make it do anything except write text back.
+- **Mistakes:** check what was heard before relying on a translation. Vietnamese is the hardest, because similar sounds and accents change the meaning. In testing, "allergic to peanuts" was misheard. Never rely on it alone for medicine, allergies, emergencies or legal matters.
+- **Silence:** speech models make up sentences when nobody talks, so both the Watcher and the Mac check for speech first.
+- **Sign in:** if Claude needs you to sign in again, the Watcher says so. Run `claude auth login` on your Mac.
+
+The Vietnamese and Spanish letters also work in messages. `tools/make-accents.py` makes them, and you only need it to add more letters.
+
 ## API reference
 
 Every request must send `Authorization: Bearer <token>`. With no token configured the API refuses everything. Responses are JSON.

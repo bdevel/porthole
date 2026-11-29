@@ -3,7 +3,6 @@
 // something closely is worth a bonus. The dots round the bottom edge and the
 // number above them show the speed. Click to pause. The rules are in drive.c.
 
-#include <math.h>
 #include <stdio.h>
 #include "esp_log.h"
 #include "esp_random.h"
@@ -13,23 +12,15 @@
 #include "apps.h"
 #include "drive.h"
 #include "games.h"
-#include "messages.h"
 #include "settings.h"
 
 static const char *TAG = "drive";
 
-#define FRAME_MS      (16)
-#define REST_MS       (2)       // left for other tasks every frame, as drawing could use a whole core
 #define MAX_STEP_S    (0.06f)   // a slow frame slows the game down instead of jumping
 #define CLOSE_SHOW_US (800000)
 #define SKYLINE_Y     (DRIVE_ROAD_TOP - 8)
 #define BUILDING_W    (46)
 
-// The speed gauge: dots round the bottom edge of the screen.
-#define DOTS          (21)
-#define DOT_R         (195)      // from the middle of the screen
-#define DOT_FROM_DEG  (138)      // lower left, going round to
-#define DOT_TO_DEG    (42)       // lower right, where 90 is the bottom
 #define GAUGE_MIN     (120.0f)   // the speed that lights no dots
 #define MPH(speed)    ((int)((speed) / 4 + 0.5f))  // 100 at top speed
 
@@ -55,7 +46,6 @@ typedef enum { PLAYING, PAUSED, OVER } state_t;
 static drive_t d;
 static state_t state;
 static lv_obj_t *field, *score, *panel, *bonus, *mph;
-static lv_point_t dots[DOTS];
 static int mph_shown, city_shown;
 static lv_timer_t *timer;
 static int score_shown;
@@ -66,42 +56,28 @@ static int64_t frames_from_us, longest_us;
 
 /* ---------- drawing ---------- */
 
-static void box(lv_draw_ctx_t *ctx, int x, int y, int w, int h, int radius, lv_color_t color)
-{
-    lv_area_t a = { x, y, x + w - 1, y + h - 1 };
-    if (a.y2 < ctx->clip_area->y1 || a.y1 > ctx->clip_area->y2) {
-        return;  // LVGL draws the screen in strips, so most things are outside
-    }
-    lv_draw_rect_dsc_t r;
-    lv_draw_rect_dsc_init(&r);
-    r.bg_color = color;
-    r.bg_opa = LV_OPA_COVER;
-    r.radius = radius;
-    lv_draw_rect(ctx, &r, &a);
-}
-
 // A car or truck from above, driving to the right. y is its middle.
 static void draw_car(lv_draw_ctx_t *ctx, int x, int y, int w, int h, lv_color_t color, bool truck)
 {
     int top = y - h / 2;
     for (int i = 0; i < 2; i++) {
         int wx = i ? x + w - 20 : x + 8;
-        box(ctx, wx, top - 2, 12, h + 4, 2, TYRE);
+        game_box(ctx, wx, top - 2, 12, h + 4, 2, TYRE);
     }
     if (truck) {
-        box(ctx, x, top, w - 30, h, 3, color);                                           // trailer
-        box(ctx, x + 6, top + 5, w - 42, h - 10, 0, lv_color_darken(color, LV_OPA_20));  // its roof
-        box(ctx, x + w - 27, top + 2, 27, h - 4, 6, COLOR_TEXT);                         // cab
-        box(ctx, x + w - 14, top + 6, 7, h - 12, 2, GLASS);
+        game_box(ctx, x, top, w - 30, h, 3, color);                                           // trailer
+        game_box(ctx, x + 6, top + 5, w - 42, h - 10, 0, lv_color_darken(color, LV_OPA_20));  // its roof
+        game_box(ctx, x + w - 27, top + 2, 27, h - 4, 6, COLOR_TEXT);                         // cab
+        game_box(ctx, x + w - 14, top + 6, 7, h - 12, 2, GLASS);
     } else {
-        box(ctx, x, top, w, h, 8, color);
-        box(ctx, x + 9, top + 4, 7, h - 8, 2, GLASS);       // back window
-        box(ctx, x + 35, top + 4, 10, h - 8, 3, GLASS);     // windscreen
+        game_box(ctx, x, top, w, h, 8, color);
+        game_box(ctx, x + 9, top + 4, 7, h - 8, 2, GLASS);       // back window
+        game_box(ctx, x + 35, top + 4, 10, h - 8, 3, GLASS);     // windscreen
     }
     for (int i = 0; i < 2; i++) {
         int ly = i ? top + h - 8 : top + 3;
-        box(ctx, x, ly, 3, 5, 0, TAILLIGHT);
-        box(ctx, x + w - 4, ly, 4, 5, 0, HEADLIGHT);
+        game_box(ctx, x, ly, 3, 5, 0, TAILLIGHT);
+        game_box(ctx, x + w - 4, ly, 4, 5, 0, HEADLIGHT);
     }
 }
 
@@ -114,30 +90,21 @@ static void draw_thing(lv_draw_ctx_t *ctx, const drive_thing_t *t)
         draw_car(ctx, x, y, t->w, t->h, lv_color_hex(paint[t->color]), t->kind == THING_TRUCK);
         break;
     case THING_CONE:
-        box(ctx, x, top + t->h - 4, t->w, 4, 1, lv_color_hex(0xD84315));
-        box(ctx, x + 3, top + 11, t->w - 6, 5, 0, lv_color_hex(0xFF6D00));
-        box(ctx, x + 4, top + 6, t->w - 8, 5, 0, lv_color_white());
-        box(ctx, x + 6, top, t->w - 12, 6, 2, lv_color_hex(0xFF6D00));
+        game_box(ctx, x, top + t->h - 4, t->w, 4, 1, lv_color_hex(0xD84315));
+        game_box(ctx, x + 3, top + 11, t->w - 6, 5, 0, lv_color_hex(0xFF6D00));
+        game_box(ctx, x + 4, top + 6, t->w - 8, 5, 0, lv_color_white());
+        game_box(ctx, x + 6, top, t->w - 12, 6, 2, lv_color_hex(0xFF6D00));
         break;
     case THING_BARRIER:
         for (int i = 0; i < 4; i++) {
-            box(ctx, x, top + i * t->h / 4, t->w, t->h / 4, 0, i % 2 ? lv_color_white() : COLOR_RED);
+            game_box(ctx, x, top + i * t->h / 4, t->w, t->h / 4, 0, i % 2 ? lv_color_white() : COLOR_RED);
         }
         break;
     default:  // a hole
-        box(ctx, x, top, t->w, t->h, t->h / 2, lv_color_hex(0x4A4F5C));
-        box(ctx, x + 3, top + 3, t->w - 6, t->h - 6, t->h / 2 - 3, lv_color_black());
+        game_box(ctx, x, top, t->w, t->h, t->h / 2, lv_color_hex(0x4A4F5C));
+        game_box(ctx, x + 3, top + 3, t->w - 6, t->h - 6, t->h / 2 - 3, lv_color_black());
         break;
     }
-}
-
-static uint32_t hash(uint32_t n)
-{
-    n = (n ^ 61) ^ (n >> 16);
-    n *= 9;
-    n ^= n >> 4;
-    n *= 0x27D4EB2D;
-    return n ^ (n >> 15);
 }
 
 // How far the city has moved. It is far away, so it moves slowly, and in steps
@@ -149,48 +116,44 @@ static int city_x(int dist)
 
 static void draw_scenery(lv_draw_ctx_t *ctx, int dist)
 {
-    box(ctx, 0, 0, DRIVE_W, SKYLINE_Y, 0, SKY);
-    box(ctx, 286, 44, 30, 30, LV_RADIUS_CIRCLE, MOON);
+    game_box(ctx, 0, 0, DRIVE_W, SKYLINE_Y, 0, SKY);
+    game_box(ctx, 286, 44, 30, 30, LV_RADIUS_CIRCLE, MOON);
     for (int i = 0; i < 12; i++) {
-        box(ctx, 70 + hash(i) % 280, 14 + hash(i + 50) % 60, 2, 2, 0, COLOR_DIM);  // stars
+        game_box(ctx, 70 + game_hash(i) % 280, 14 + game_hash(i + 50) % 60, 2, 2, 0, COLOR_DIM);  // stars
     }
     int far = city_x(dist);
     for (int n = far / BUILDING_W; n * BUILDING_W - far < DRIVE_W; n++) {
-        uint32_t r = hash(n + 1000);
+        uint32_t r = game_hash(n + 1000);
         int x = n * BUILDING_W - far, h = 18 + r % 34, w = BUILDING_W - 4 - (r >> 8) % 10;
-        box(ctx, x, SKYLINE_Y - h, w, h, 0, BUILDING);
+        game_box(ctx, x, SKYLINE_Y - h, w, h, 0, BUILDING);
         for (int k = 0; k < 4; k++) {
             if (r >> (16 + k) & 1) {
-                box(ctx, x + 6 + k % 2 * 16, SKYLINE_Y - h + 6 + k / 2 * 10, 4, 4, 0, WINDOW);
+                game_box(ctx, x + 6 + k % 2 * 16, SKYLINE_Y - h + 6 + k / 2 * 10, 4, 4, 0, WINDOW);
             }
         }
     }
 
     int road_h = DRIVE_ROAD_END - DRIVE_ROAD_TOP;
-    box(ctx, 0, SKYLINE_Y, DRIVE_W, 8, 0, KERB);
-    box(ctx, 0, DRIVE_ROAD_TOP, DRIVE_W, road_h, 0, ROAD);
+    game_box(ctx, 0, SKYLINE_Y, DRIVE_W, 8, 0, KERB);
+    game_box(ctx, 0, DRIVE_ROAD_TOP, DRIVE_W, road_h, 0, ROAD);
     for (int lane = 1; lane < DRIVE_LANES; lane++) {
         for (int x = -(dist % 60); x < DRIVE_W; x += 60) {
-            box(ctx, x, DRIVE_ROAD_TOP + lane * DRIVE_LANE_H - 1, 28, 3, 0, LANE);
+            game_box(ctx, x, DRIVE_ROAD_TOP + lane * DRIVE_LANE_H - 1, 28, 3, 0, LANE);
         }
     }
-    box(ctx, 0, DRIVE_ROAD_END, DRIVE_W, 8, 0, KERB);
-    box(ctx, 0, DRIVE_ROAD_END + 8, DRIVE_W, DRV_LCD_V_RES - DRIVE_ROAD_END - 8, 0, GROUND);
+    game_box(ctx, 0, DRIVE_ROAD_END, DRIVE_W, 8, 0, KERB);
+    game_box(ctx, 0, DRIVE_ROAD_END + 8, DRIVE_W, DRV_LCD_V_RES - DRIVE_ROAD_END - 8, 0, GROUND);
     for (int n = dist / 90; n * 90 - dist < DRIVE_W; n++) {
-        int size = 14 + hash(n) % 12;
-        box(ctx, n * 90 - dist, DRIVE_ROAD_END + 14 + hash(n + 7) % 8, size * 2, size, size / 2, BUSH);
+        int size = 14 + game_hash(n) % 12;
+        game_box(ctx, n * 90 - dist, DRIVE_ROAD_END + 14 + game_hash(n + 7) % 8, size * 2, size, size / 2, BUSH);
     }
 }
 
 static void draw_gauge(lv_draw_ctx_t *ctx)
 {
-    int lit = (int)((d.speed - GAUGE_MIN) * DOTS / (DRIVE_TOP_SPEED - GAUGE_MIN) + 0.5f);
-    for (int i = 0; i < DOTS; i++) {
-        uint32_t color = i < DOTS * 5 / 10 ? 0x00E676 : (i < DOTS * 8 / 10 ? 0xFFCA28 : 0xFF3D00);
-        lv_color_t c = lv_color_hex(i < lit ? color : 0x2A4A38);
-        box(ctx, dots[i].x - 5, dots[i].y - 3, 10, 6, 0, c);  // looks round, and is much quicker than a circle
-        box(ctx, dots[i].x - 3, dots[i].y - 5, 6, 10, 0, c);
-    }
+    static const uint32_t colors[3] = { 0x00E676, 0xFFCA28, 0xFF3D00 };
+    int lit = (int)((d.speed - GAUGE_MIN) * GAME_DOTS / (DRIVE_TOP_SPEED - GAUGE_MIN) + 0.5f);
+    game_gauge(ctx, lit, colors, 0x2A4A38);
 }
 
 static void draw_cb(lv_event_t *e)
@@ -214,8 +177,8 @@ static void draw_cb(lv_event_t *e)
         draw_car(ctx, DRIVE_CAR_X, (int)d.y, DRIVE_CAR_W, DRIVE_CAR_H, PLAYER, false);
     }
     for (int i = 0; i < d.lives; i++) {
-        box(ctx, DRIVE_W / 2 - 40 + i * 30, 374, 20, 10, 4, PLAYER);
-        box(ctx, DRIVE_W / 2 - 40 + i * 30 + 11, 376, 4, 6, 1, GLASS);
+        game_box(ctx, DRIVE_W / 2 - 40 + i * 30, 374, 20, 10, 4, PLAYER);
+        game_box(ctx, DRIVE_W / 2 - 40 + i * 30 + 11, 376, 4, 6, 1, GLASS);
     }
     draw_gauge(ctx);
 }
@@ -283,8 +246,8 @@ static void frame_cb(lv_timer_t *t)
     if (state != PLAYING) {
         return;
     }
-    if (lv_obj_get_child_cnt(lv_layer_sys()) > 0 || ask_is_open()) {
-        set_state(PAUSED);  // the alarm, the timer or a question has covered the game
+    if (game_covered()) {
+        set_state(PAUSED);
         return;
     }
     int64_t now = esp_timer_get_time();
@@ -319,7 +282,7 @@ static void frame_cb(lv_timer_t *t)
         lv_area_t moving = { 0, SKYLINE_Y, DRV_LCD_H_RES - 1, DRV_LCD_V_RES - 1 };
         lv_obj_invalidate_area(field, &moving);
     }
-    vTaskDelay(pdMS_TO_TICKS(REST_MS));
+    vTaskDelay(pdMS_TO_TICKS(GAME_REST_MS));
     if (d.lives <= 0) {
         set_state(OVER);
     }
@@ -348,23 +311,11 @@ static void start(lv_obj_t *parent)
     mph = lv_label_create(parent);
     lv_obj_set_style_text_font(mph, FONT_BODY, 0);
     lv_obj_align(mph, LV_ALIGN_TOP_MID, 0, 344);
-    for (int i = 0; i < DOTS; i++) {
-        float a = (DOT_FROM_DEG + (float)(DOT_TO_DEG - DOT_FROM_DEG) * i / (DOTS - 1)) * 3.14159265f / 180;
-        dots[i] = (lv_point_t){ DRV_LCD_H_RES / 2 + (int)(cosf(a) * DOT_R), DRV_LCD_V_RES / 2 + (int)(sinf(a) * DOT_R) };
-    }
 
-    panel = lv_label_create(parent);
-    lv_obj_set_style_text_font(panel, FONT_BODY, 0);
-    lv_obj_set_style_text_align(panel, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_bg_color(panel, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(panel, LV_OPA_80, 0);
-    lv_obj_set_style_radius(panel, 24, 0);
-    lv_obj_set_style_pad_all(panel, 22, 0);
-    lv_obj_align(panel, LV_ALIGN_CENTER, 0, 16);
+    panel = game_panel(parent);
 
     new_game();
-    timer = lv_timer_create(frame_cb, FRAME_MS, NULL);
-    lv_timer_set_period(_lv_disp_get_refr_timer(NULL), FRAME_MS);  // smoother than the usual
+    timer = lv_timer_create(frame_cb, GAME_FRAME_MS, NULL);
 }
 
 static void stop(void)
@@ -373,7 +324,6 @@ static void stop(void)
         log_rate();
     }
     lv_timer_del(timer);
-    lv_timer_set_period(_lv_disp_get_refr_timer(NULL), LV_DISP_DEF_REFR_PERIOD);
 }
 
 static bool on_input(input_event_t ev)

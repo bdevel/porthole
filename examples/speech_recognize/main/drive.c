@@ -2,7 +2,7 @@
 #include <string.h>
 #include "drive.h"
 
-#define SPEED_UP      (0.025f)   // gains this much of what is left to top speed, every second
+#define SPEED_UP      (4.0f)     // pixels a second, every second
 #define TRAFFIC       (0.6f)     // traffic drives the same way, so it comes closer more slowly
 #define STEER         (18.0f)    // pixels for each click of the knob
 #define STEER_RATE    (14.0f)    // how quickly the car follows the knob
@@ -127,7 +127,7 @@ int drive_step(drive_t *d, float dt)
     if (d->lives <= 0) {
         return 0;
     }
-    d->speed += (DRIVE_TOP_SPEED - d->speed) * SPEED_UP * dt;  // quick at first, then ever more slowly
+    d->speed = fminf(d->speed + SPEED_UP * dt, DRIVE_TOP_SPEED);
     d->dist += d->speed * dt;
     d->safe_s = fmaxf(d->safe_s - dt, 0);
     d->y += (d->target - d->y) * fminf(1, STEER_RATE * dt);

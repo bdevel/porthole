@@ -1,0 +1,14 @@
+#include "app.h"
+
+// The built-in fonts, which use the accented letters when they do not have a
+// letter themselves. See tools/make-accents.py.
+extern const lv_font_t font_accents_20, font_accents_28;
+lv_font_t font_body, font_title;
+
+void fonts_init(void)
+{
+    font_body = lv_font_montserrat_20;
+    font_body.fallback = &font_accents_20;
+    font_title = lv_font_montserrat_28;
+    font_title.fallback = &font_accents_28;
+}

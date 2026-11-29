@@ -18,7 +18,7 @@ static int screen = 100;
 static uint32_t led_rgb;   // what led_show() was last asked to show
 static int clock_24h, rtc_set;
 static int alarm_on, alarm_minutes = 7 * 60;
-static int timer_seconds = 5 * 60, drive_best, pairs_best;
+static int timer_seconds = 5 * 60, drive_best, pairs_best, herd_best, nectar_best;
 static char listener[160];
 static int64_t listener_seen_us = -1;
 
@@ -58,6 +58,10 @@ void settings_load(void)
                 settings_set_drive_best(atoi(val));
             } else if (strcmp(key, "pairs_best") == 0) {
                 settings_set_pairs_best(atoi(val));
+            } else if (strcmp(key, "herd_best") == 0) {
+                settings_set_herd_best(atoi(val));
+            } else if (strcmp(key, "nectar_best") == 0) {
+                settings_set_nectar_best(atoi(val));
             } else if (strcmp(key, "rtc_set") == 0) {
                 rtc_set = atoi(val) != 0;
             } else if (strcmp(key, "listener") == 0) {
@@ -83,7 +87,8 @@ void settings_save(void)
     fprintf(f, "volume=%d\nlight=%d\nscreen=%d\nlistener=%s\n", volume, light, screen, listener);
     fprintf(f, "clock_24h=%d\nalarm_on=%d\nalarm_minutes=%d\nrtc_set=%d\n", clock_24h, alarm_on, alarm_minutes,
             rtc_set);
-    fprintf(f, "timer_seconds=%d\ndrive_best=%d\npairs_best=%d\n", timer_seconds, drive_best, pairs_best);
+    fprintf(f, "timer_seconds=%d\ndrive_best=%d\npairs_best=%d\nherd_best=%d\nnectar_best=%d\n", timer_seconds,
+            drive_best, pairs_best, herd_best, nectar_best);
     fclose(f);
 }
 
@@ -127,6 +132,12 @@ void settings_set_drive_best(int score) { drive_best = clamp(score, 0, 9999999);
 
 int settings_pairs_best(void) { return pairs_best; }
 void settings_set_pairs_best(int tries) { pairs_best = clamp(tries, 0, 9999); }
+
+int settings_herd_best(void) { return herd_best; }
+void settings_set_herd_best(int score) { herd_best = clamp(score, 0, 9999999); }
+
+int settings_nectar_best(void) { return nectar_best; }
+void settings_set_nectar_best(int score) { nectar_best = clamp(score, 0, 9999999); }
 
 int settings_volume(void) { return volume; }
 int settings_light(void) { return light; }

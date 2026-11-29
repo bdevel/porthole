@@ -218,6 +218,52 @@ void icon_draw(lv_draw_ctx_t *ctx, const lv_area_t *area, icon_t icon, lv_color_
         }
         break;
     }
+    case ICON_SHEEP: {
+        for (int side = -1; side <= 1; side += 2) {  // legs
+            lv_coord_t lx = cx - u * 10 / 100 + side * u * 28 / 100, t = u * 7 / 100;
+            rect(ctx, c, lx - t, cy + u * 20 / 100, lx + t, cy + u * 66 / 100, u * 4 / 100);
+        }
+        rect(ctx, c, cx - u * 72 / 100, cy - u * 34 / 100, cx + u * 48 / 100, cy + u * 38 / 100, u * 34 / 100);  // wool
+        rect(ctx, c, cx - u * 50 / 100, cy - u * 52 / 100, cx + u * 2 / 100, cy, u * 26 / 100);
+        rect(ctx, c, cx - u * 14 / 100, cy - u * 48 / 100, cx + u * 34 / 100, cy, u * 24 / 100);
+        rect(ctx, lv_color_black(), cx + u * 26 / 100, cy - u * 38 / 100, cx + u * 82 / 100, cy + u * 22 / 100, u * 24 / 100);
+        rect(ctx, c, cx + u * 32 / 100, cy - u * 32 / 100, cx + u * 76 / 100, cy + u * 16 / 100, u * 18 / 100);   // head
+        rect(ctx, lv_color_black(), cx + u * 54 / 100, cy - u * 16 / 100, cx + u * 63 / 100, cy - u * 7 / 100, LV_RADIUS_CIRCLE);
+        break;
+    }
+    case ICON_FLOWER: {
+        static const int8_t spokes[6][2] = { { 0, -100 }, { 87, -50 }, { 87, 50 }, { 0, 100 }, { -87, 50 }, { -87, -50 } };
+        lv_coord_t fy = cy - u * 24 / 100, r = u * 20 / 100;
+        rect(ctx, c, cx - u * 4 / 100, fy, cx + u * 4 / 100, cy + u * 86 / 100, 2);                          // stem
+        rect(ctx, c, cx + u * 2 / 100, cy + u * 50 / 100, cx + u * 42 / 100, cy + u * 68 / 100, u * 9 / 100);  // leaf
+        for (int k = 0; k < 6; k++) {
+            lv_coord_t px = cx + spokes[k][0] * (u * 32 / 100) / 100, py = fy + spokes[k][1] * (u * 32 / 100) / 100;
+            rect(ctx, c, px - r, py - r, px + r, py + r, LV_RADIUS_CIRCLE);
+        }
+        r = u * 17 / 100;
+        rect(ctx, lv_color_black(), cx - r, fy - r, cx + r, fy + r, LV_RADIUS_CIRCLE);
+        break;
+    }
+    case ICON_TRANSLATE: {
+        rect(ctx, c, cx - u * 88 / 100, cy - u * 68 / 100, cx + u * 22 / 100, cy + u * 10 / 100, u * 20 / 100);  // one
+        triangle(ctx, c, (lv_point_t){ cx - u * 66 / 100, cy + u * 6 / 100 },
+                 (lv_point_t){ cx - u * 34 / 100, cy + u * 6 / 100 },
+                 (lv_point_t){ cx - u * 70 / 100, cy + u * 36 / 100 });
+        lv_coord_t g = u * 7 / 100;  // a gap round the other
+        rect(ctx, lv_color_black(), cx - u * 22 / 100 - g, cy - u * 18 / 100 - g, cx + u * 88 / 100 + g,
+             cy + u * 56 / 100 + g, u * 24 / 100);
+        rect(ctx, c, cx - u * 22 / 100, cy - u * 18 / 100, cx + u * 88 / 100, cy + u * 56 / 100, u * 20 / 100);
+        triangle(ctx, c, (lv_point_t){ cx + u * 34 / 100, cy + u * 52 / 100 },
+                 (lv_point_t){ cx + u * 66 / 100, cy + u * 52 / 100 },
+                 (lv_point_t){ cx + u * 70 / 100, cy + u * 84 / 100 });
+        for (int k = 0; k < 2; k++) {  // lines of text
+            rect(ctx, lv_color_black(), cx - u * 66 / 100, cy - u * (48 - k * 22) / 100,
+                 cx - u * (k ? 34 : 6) / 100, cy - u * (40 - k * 22) / 100, 3);
+            rect(ctx, lv_color_black(), cx, cy + u * (4 + k * 22) / 100, cx + u * (k ? 34 : 64) / 100,
+                 cy + u * (12 + k * 22) / 100, 3);
+        }
+        break;
+    }
     case ICON_STOP:
     default: {
         lv_coord_t s = u * 55 / 100;
