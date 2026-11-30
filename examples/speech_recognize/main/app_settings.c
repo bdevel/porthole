@@ -23,7 +23,7 @@ static const char *names[S_COUNT] = {
 };
 static const int volumes[] = { 25, 50, 75, 95, 100 };
 static const int lights[] = { 0, 5, 10, 25, 50, 100 };
-static const int screens[] = { 20, 40, 60, 80, 100 };
+static const int screens[] = { 5, 10, 20, 40, 60, 80, 100 };
 
 static int sel;
 static item_t confirming = S_COUNT;  // Restart or Power off waiting for a second click
@@ -184,7 +184,7 @@ static void on_input(input_event_t ev)
         }
         break;
     case S_SCREEN:
-        settings_set_screen(next_in(screens, 5, settings_screen()));
+        settings_set_screen(next_in(screens, sizeof(screens) / sizeof(screens[0]), settings_screen()));
         settings_save();
         break;
     case S_RESTART:

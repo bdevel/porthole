@@ -25,11 +25,13 @@
 #include "sensecap-watcher.h"
 #include "apps.h"
 #include "alarm.h"
+#include "book_store.h"
 #include "countdown.h"
 #include "games.h"
 #include "menu.h"
 #include "jpeg_util.h"
 #include "radio.h"
+#include "screen.h"
 #include "settings.h"
 #include "touch.h"
 #include "voice.h"
@@ -42,6 +44,18 @@ static const char *TAG = "main";
 
 // Set to 1 to run a self test at startup that goes through every app without
 // touching the knob, and logs what happens. Watch it with `make monitor`.
+// Most of these press the knob and touch the screen by themselves, so make sure
+// nobody is using the Watcher.
+// 14 tests turning pages in Books, on a book you have not started, and the
+// Christmas station and turning the screen off in Radio, with no sound. Let it
+// finish, as it only puts things back at the end.
+// 13 tests scrolling, switching, and pretend fingers in Books, on a book you
+// have not started. Let it finish, as it only puts things back at the end.
+// 12 tests the faster knob and the red letter in Books, on a book you have not
+// started. Let it finish, as it only forgets its place in that book at the end.
+// 11 tests Books, with any books that are on the card, including Frankenstein.
+// Let it finish, as it only forgets the places it saved at the end. It does
+// nothing if you are already reading one.
 // 10 tests Translate. It needs `watcher listen` running, and speech to
 // translate (16 kHz mono 16 bit samples, with no header) served by that
 // computer as http://<computer>:8799/0.pcm to 3.pcm, one for each direction.
@@ -115,7 +129,7 @@ static void self_test(void)
     app_manager_inject(INPUT_CLICK);
     wait_ms(1500);
     ESP_LOGI(TAG, "Self test: settings, scroll through the rows");
-    app_manager_open(10);
+    app_manager_open(11);
     for (int i = 0; i < 6; i++) {
         wait_ms(300);
         app_manager_inject(INPUT_ROTATE_RIGHT);
@@ -372,6 +386,650 @@ static void screens_test(void)
 
     app_manager_go_home();
     log_memory("after the screens test");
+}
+
+static uint32_t books_info(const char *what)
+{
+    char info[300];
+    uint32_t done;
+    books_test_info(info, sizeof(info), &done);
+    ESP_LOGI(TAG, "Books test: %s: %s", what, info);
+    return done;
+}
+
+static bool books_showing(const char *text)
+{
+    char info[300];
+    uint32_t done;
+    books_test_info(info, sizeof(info), &done);
+    return strstr(info, text) != NULL;
+}
+
+static void books_test(void)
+{
+    book_t *books = heap_caps_calloc(BOOKS_MAX, sizeof(book_t), MALLOC_CAP_SPIRAM);
+    int count = book_list(books, BOOKS_MAX);
+    for (int i = 0; i < count; i++) {
+        if (books[i].opened) {
+            ESP_LOGW(TAG, "Books test: you are reading %s, so this test will not run", books[i].title);
+            return;
+        }
+    }
+    int wpm_was = settings_book_wpm();
+    bool scroll_was = settings_book_scroll();
+    settings_set_book_scroll(false);
+    wait_ms(5000);
+    app_manager_open(10);
+    wait_ms(1000);
+    books_info("the library");
+    static const char *const covers[] = { "cover-1", "cover-2", "cover-3", "cover-4", "cover-5", "cover-6" };
+    for (int i = 0; i < 6; i++) {
+        snapshot(covers[i]);
+        press(INPUT_ROTATE_RIGHT, 1, 300);
+    }
+    for (int i = 0; i < count && !books_showing("\"Frankenstein\""); i++) {
+        press(INPUT_ROTATE_RIGHT, 1, 300);
+    }
+    press(INPUT_CLICK, 1, 800);
+    uint32_t first = books_info("opened");
+    snapshot("page-first");
+
+    // Speed, over real text.
+    static const int speeds[] = { 300, 600, 1000 };
+    for (int i = 0; i < 3; i++) {
+        lvgl_port_lock(0);
+        settings_set_book_wpm(speeds[i]);
+        lvgl_port_unlock();
+        press(INPUT_CLICK, 1, 3000);
+        uint32_t from = books_info("reading");
+        int64_t t0 = esp_timer_get_time();
+        wait_ms(30000);
+        char info[300];
+        uint32_t to;
+        books_test_info(info, sizeof(info), &to);
+        int64_t us = esp_timer_get_time() - t0;
+        ESP_LOGI(TAG, "Books test: set to %d, read %u words in %d ms, which is %d a minute", speeds[i],
+                 (unsigned)(to - from), (int)(us / 1000), (int)((to - from) * 60000000LL / us));
+        if (i == 0) {
+            snapshot("word");
+            for (int t = 0; t < 10; t++) {  // nothing is turning it
+                ESP_LOGI(TAG, "Books test: left alone, %d (300 expected unless you turn the knob)", settings_book_wpm());
+                wait_ms(500);
+            }
+            for (int t = 1; t <= 3; t++) {
+                int was = settings_book_wpm();
+                press(INPUT_ROTATE_RIGHT, 1, 100);
+                ESP_LOGI(TAG, "Books test: turned right once, %d to %d (10 more expected)", was, settings_book_wpm());
+            }
+            snapshot("word-speed");
+            press(INPUT_ROTATE_LEFT, 3, 200);
+        }
+        // A press pauses at once, and the click at the end of it must not start it again.
+        app_manager_inject(INPUT_PRESS_DOWN);
+        wait_ms(60);
+        uint32_t paused = books_info("60 ms after a press");
+        app_manager_inject(INPUT_PRESS_UP);
+        wait_ms(250);
+        app_manager_inject(INPUT_CLICK);
+        wait_ms(1000);
+        uint32_t later = books_info("after its click");
+        ESP_LOGI(TAG, "Books test: stayed paused %d (1 expected)", paused == later && books_showing("paused"));
+        app_manager_inject(INPUT_PRESS_DOWN);  // the next press starts it again
+        app_manager_inject(INPUT_PRESS_UP);
+        wait_ms(300);
+    }
+    snapshot("page-paused");
+
+    uint32_t at = books_info("before turning");
+    press(INPUT_ROTATE_RIGHT, 5, 300);
+    uint32_t right = books_info("5 words on");
+    press(INPUT_ROTATE_LEFT, 7, 300);
+    uint32_t left = books_info("7 words back");
+    ESP_LOGI(TAG, "Books test: moved %d and then %d (5 and -7 expected)", (int)(right - at), (int)(left - right));
+
+    press(INPUT_LONG_PRESS, 1, 500);
+    press(INPUT_ROTATE_RIGHT, 1, 300);
+    snapshot("menu");
+    press(INPUT_CLICK, 1, 500);  // Chapters
+    books_info("chapters");
+    press(INPUT_ROTATE_RIGHT, 4, 300);
+    snapshot("chapters");
+    press(INPUT_CLICK, 1, 800);
+    books_info("the chosen chapter");
+    press(INPUT_ROTATE_LEFT, 1, 500);
+    uint32_t last = books_info("one word back, in the chapter before");
+    snapshot("chapter-end");
+    press(INPUT_ROTATE_RIGHT, 1, 500);
+    uint32_t next = books_info("and on again");
+    ESP_LOGI(TAG, "Books test: across chapters, %d (1 expected)", (int)(next - last));
+
+    app_manager_go_home();
+    wait_ms(800);
+    ESP_LOGI(TAG, "Books test: after leaving, home is showing %d (1 expected)", app_manager_active() == NULL);
+    app_manager_open(10);
+    wait_ms(800);
+    ESP_LOGI(TAG, "Books test: last read is first %d (1 expected)", books_showing("\"Frankenstein\""));
+    snapshot("library-progress");
+    press(INPUT_CLICK, 1, 800);
+    uint32_t again = books_info("opened again");
+    ESP_LOGI(TAG, "Books test: same place %d (1 expected), and it began at word %u", again == next, (unsigned)first);
+
+    // Read the last few words, to see the end of the book.
+    app_manager_go_home();
+    wait_ms(500);
+    count = book_list(books, BOOKS_MAX);
+    for (int i = 0; i < count; i++) {
+        book_chapter_t *c = strcmp(books[i].title, "Frankenstein") == 0 ? book_read_chapters(&books[i]) : NULL;
+        if (c) {
+            books[i].chapter = books[i].chapters - 1;
+            books[i].at = c[books[i].chapter].len - 60;
+            books[i].done = books[i].words - 10;
+            book_save_place(&books[i]);
+            heap_caps_free(c);
+        }
+    }
+    app_manager_open(10);
+    wait_ms(800);
+    press(INPUT_CLICK, 1, 800);
+    books_info("near the end");
+    press(INPUT_CLICK, 1, 9000);
+    books_info("after reading to the end");
+    snapshot("the-end");
+    press(INPUT_CLICK, 1, 800);
+    books_info("a click at the end does nothing");
+    press(INPUT_ROTATE_LEFT, 1, 300);
+    snapshot("not-the-end");
+    press(INPUT_ROTATE_RIGHT, 2, 300);  // back to the last word, then past it
+    app_manager_go_home();
+    app_manager_open(10);
+    wait_ms(800);
+    snapshot("finished");
+    press(INPUT_CLICK, 1, 800);
+    books_info("a finished book, opened again");
+    snapshot("finished-opened");
+    app_manager_go_home();
+
+    app_manager_open(10);
+    wait_ms(800);
+    for (int i = 0; i < count && !books_showing("\"Moby Dick\""); i++) {
+        press(INPUT_ROTATE_RIGHT, 1, 300);
+    }
+    press(INPUT_CLICK, 1, 1000);
+    books_info("a long book");
+    snapshot("moby-dick");
+    app_manager_go_home();
+    wait_ms(500);
+
+    count = book_list(books, BOOKS_MAX);
+    for (int i = 0; i < count; i++) {
+        if (books[i].opened) {
+            book_forget_place(&books[i]);
+        }
+    }
+    heap_caps_free(books);
+    settings_set_book_wpm(wpm_was);
+    settings_set_book_scroll(scroll_was);
+    settings_save();
+    snapshot("home");
+    ESP_LOGI(TAG, "Books test: finished, the speed is back to %d", settings_book_wpm());
+    log_memory("after the books test");
+}
+
+// Turns the knob this many times, with this long between turns, and returns
+// how many words it moved.
+static int turn_knob(input_event_t way, int times, int every_ms)
+{
+    char info[300];
+    uint32_t before, after;
+    books_test_info(info, sizeof(info), &before);
+    for (int i = 0; i < times; i++) {
+        app_manager_inject(way);
+        wait_ms(every_ms);
+    }
+    wait_ms(600);
+    books_test_info(info, sizeof(info), &after);
+    ESP_LOGI(TAG, "Knob test: %d turns %s, one every %d ms: %d words, now %s", times,
+             way == INPUT_ROTATE_RIGHT ? "right" : "left", every_ms, (int)(after - before), info);
+    return (int)(after - before);
+}
+
+static void log_redraw(const char *what);
+
+// Opens Books with a book you have not started chosen, the one with the most
+// chapters. Puts its title in quotes in quoted. False if there is none.
+static bool choose_new_book(char *quoted, size_t n)
+{
+    book_t *books = heap_caps_calloc(BOOKS_MAX, sizeof(book_t), MALLOC_CAP_SPIRAM);
+    int count = book_list(books, BOOKS_MAX), chosen = -1;
+    for (int i = 0; i < count; i++) {
+        if (!books[i].opened && (chosen < 0 || books[i].chapters > books[chosen].chapters)) {
+            chosen = i;
+        }
+    }
+    if (chosen >= 0) {
+        snprintf(quoted, n, "\"%s\"", books[chosen].title);
+        wait_ms(5000);
+        app_manager_open(10);
+        wait_ms(1000);
+        for (int i = 0; i < count && !books_showing(quoted); i++) {
+            press(INPUT_ROTATE_RIGHT, 1, 200);
+        }
+    }
+    heap_caps_free(books);
+    if (chosen < 0 || !books_showing(quoted)) {
+        ESP_LOGW(TAG, "There is no new book to test with, so this test will not run");
+        return false;
+    }
+    return true;
+}
+
+// Finds a book by its title in quotes.
+static bool find_book(const char *quoted, book_t *found)
+{
+    book_t *books = heap_caps_calloc(BOOKS_MAX, sizeof(book_t), MALLOC_CAP_SPIRAM);
+    int count = book_list(books, BOOKS_MAX);
+    bool ok = false;
+    for (int i = 0; i < count && !ok; i++) {
+        char title[130];
+        snprintf(title, sizeof(title), "\"%s\"", books[i].title);
+        if (strcmp(title, quoted) == 0) {
+            *found = books[i];
+            ok = true;
+        }
+    }
+    heap_caps_free(books);
+    return ok;
+}
+
+// Moves a pretend finger in a straight line, and lifts it.
+static void drag_finger(int x1, int y1, int x2, int y2, int steps, int every_ms, int hold_ms)
+{
+    for (int i = 0; i <= steps; i++) {
+        touch_test_press(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps);
+        wait_ms(every_ms);
+    }
+    wait_ms(hold_ms);
+    touch_test_lift();
+    wait_ms(1500);
+}
+
+static void tap_finger(int x, int y)
+{
+    touch_test_press(x, y);
+    wait_ms(120);
+    touch_test_lift();
+    wait_ms(700);
+}
+
+// Presses the knob as a real click does, with all its events.
+static void real_click(int then_ms)
+{
+    app_manager_inject(INPUT_PRESS_DOWN);
+    wait_ms(60);
+    app_manager_inject(INPUT_PRESS_UP);
+    wait_ms(250);
+    app_manager_inject(INPUT_CLICK);
+    wait_ms(then_ms);
+}
+
+static void books_scroll_test(void)
+{
+    static book_t found;
+    char quoted[130];
+    bool scroll_was = settings_book_scroll();
+    int wpm_was = settings_book_wpm();
+    if (!choose_new_book(quoted, sizeof(quoted))) {
+        return;
+    }
+    settings_set_book_scroll(true);
+    real_click(1000);
+    books_info("opened by scrolling");
+    snapshot("scroll-first");
+    turn_knob(INPUT_ROTATE_RIGHT, 3, 400);
+    books_info("3 slow turns, 3 lines expected");
+    wait_ms(1800);
+    snapshot("scroll-clean");
+    real_click(1200);
+    books_info("a click, 9 more lines");
+    turn_knob(INPUT_ROTATE_RIGHT, 10, 40);
+    books_info("10 fast turns, 69 more lines");
+    snapshot("scroll-fast");
+    turn_knob(INPUT_ROTATE_LEFT, 1, 40);
+    books_info("1 back");
+    log_redraw("Books scrolling");
+
+    ESP_LOGI(TAG, "Scroll test: saved by itself?");
+    wait_ms(5000);
+    if (find_book(quoted, &found)) {
+        ESP_LOGI(TAG, "Scroll test: saved %d, at chapter %u, byte %u, word %u", found.opened,
+                 (unsigned)found.chapter + 1, (unsigned)found.at, (unsigned)found.done);
+    }
+
+    ESP_LOGI(TAG, "Scroll test: switching, at the same place each time");
+    press(INPUT_LONG_PRESS, 1, 500);
+    snapshot("scroll-menu");
+    real_click(800);
+    uint32_t words = books_info("one word at a time");
+    snapshot("switched-page");
+    press(INPUT_LONG_PRESS, 1, 500);
+    real_click(800);
+    uint32_t back = books_info("scrolling again");
+    ESP_LOGI(TAG, "Scroll test: the same place %d, scrolling is remembered %d (1 and 1 expected)", words == back,
+             settings_book_scroll());
+
+    ESP_LOGI(TAG, "Scroll test: fingers");
+    drag_finger(206, 300, 206, 144, 12, 20, 400);
+    books_info("dragged up 156 px and held still, 6 more lines");
+    drag_finger(206, 120, 206, 276, 12, 20, 400);
+    books_info("dragged back down, 6 fewer lines");
+    drag_finger(206, 320, 206, 120, 6, 16, 0);
+    books_info("flicked up 200 px, more than 8 more lines");
+    for (int i = 0; i < 60 && !books_showing("chapter 2,"); i++) {  // to the end, and then past it
+        turn_knob(INPUT_ROTATE_RIGHT, 12, 30);
+        char info[300];
+        uint32_t done;
+        books_test_info(info, sizeof(info), &done);
+        static char last[300];
+        if (strcmp(info, last) == 0) {
+            break;
+        }
+        strlcpy(last, info, sizeof(last));
+    }
+    books_info("the end of the chapter, however fast it turns");
+    wait_ms(1800);
+    snapshot("chapter-last");
+    drag_finger(206, 330, 206, 150, 12, 20, 300);
+    books_info("pulled past the end, into the next chapter");
+    snapshot("next-chapter");
+    drag_finger(206, 110, 206, 300, 12, 20, 300);
+    books_info("pulled down past the start, to the chapter before");
+    turn_knob(INPUT_ROTATE_RIGHT, 1, 400);
+    books_info("one slow turn at the end, into the next chapter");
+
+    press(INPUT_LONG_PRESS, 1, 500);
+    real_click(800);
+    books_info("one word at a time again");
+    tap_finger(48 + 60, 72 + 5 * 26 + 13);
+    books_info("tapped a word on line 6");
+    snapshot("tapped");
+    drag_finger(310, 200, 100, 205, 8, 16, 0);
+    books_info("swiped left, next page");
+    drag_finger(100, 200, 310, 205, 8, 16, 0);
+    books_info("swiped right, page before");
+    real_click(2500);
+    books_info("reading");
+    tap_finger(206, 206);
+    uint32_t at = books_info("touched while reading, paused expected");
+    wait_ms(1200);
+    ESP_LOGI(TAG, "Scroll test: stayed paused %d (1 expected)", books_info("later") == at);
+
+    real_click(2500);
+    char choices[2][ASK_CHOICE_LEN] = { "Yes", "No" };
+    ask_show("Does this pause it?", choices, 2, "none");
+    wait_ms(700);
+    at = books_info("a question while reading, paused expected");
+    wait_ms(1200);
+    ESP_LOGI(TAG, "Scroll test: stayed paused under it %d (1 expected)", books_info("later") == at);
+    app_manager_inject(INPUT_CLICK);
+    ESP_LOGI(TAG, "Scroll test: answered %d (0 expected)", ask_wait(3000));
+    wait_ms(500);
+
+    press(INPUT_LONG_PRESS, 1, 500);
+    press(INPUT_ROTATE_RIGHT, 2, 300);
+    real_click(1000);
+    books_info("the library");
+    drag_finger(300, 150, 110, 155, 8, 16, 0);
+    books_info("swiped to the next book");
+    drag_finger(110, 150, 300, 155, 8, 16, 0);
+    books_info("swiped back");
+    tap_finger(206, 140);
+    books_info("tapped its cover");
+    app_manager_go_home();
+    wait_ms(500);
+
+    if (find_book(quoted, &found)) {
+        book_forget_place(&found);
+    }
+    settings_set_book_wpm(wpm_was);
+    settings_set_book_scroll(scroll_was);
+    settings_save();
+    ESP_LOGI(TAG, "Scroll test: finished, and forgot its place in %s", quoted);
+    log_memory("after the scroll test");
+}
+
+static void log_screen(const char *what, bool expected)
+{
+    ESP_LOGI(TAG, "Tweaks test: %s: screen off %d (%d expected)%s", what, screen_is_off(), expected,
+             screen_is_off() == expected ? "" : "  WRONG");
+}
+
+static void tweaks_test(void)
+{
+    static book_t found;
+    char quoted[130];
+    bool scroll_was = settings_book_scroll();
+    if (choose_new_book(quoted, sizeof(quoted))) {
+        settings_set_book_scroll(true);
+        real_click(1000);
+        books_info("opened");
+        for (int i = 0; i < 3; i++) {
+            real_click(900);
+            books_info("a click, 10 lines on (and past any gap)");
+        }
+        snapshot("page-2");
+        tap_finger(206, 206);
+        books_info("a tap, 10 lines on");
+        touch_test_press(206, 206);  // a real finger is never quite still
+        wait_ms(50);
+        touch_test_press(209, 203);
+        wait_ms(50);
+        touch_test_press(205, 208);
+        wait_ms(50);
+        touch_test_lift();
+        wait_ms(900);
+        books_info("a wobbly tap, 10 lines on");
+        drag_finger(206, 250, 206, 213, 8, 20, 400);
+        books_info("a drag of 37 px, 1 line on, and no page turned");
+        real_click(900);
+        books_info("a click after dragging, 10 lines on");
+        touch_test_press(206, 206);
+        wait_ms(900);
+        touch_test_lift();
+        wait_ms(700);
+        books_info("a long touch, the same place");
+        drag_finger(206, 340, 206, 100, 4, 16, 0);
+        books_info("after a flick");
+        for (int i = 0; i <= 4; i++) {  // a flick, caught by a tap straight away
+            touch_test_press(206, 340 - i * 60);
+            wait_ms(16);
+        }
+        touch_test_lift();
+        wait_ms(80);
+        tap_finger(206, 206);
+        books_info("a flick stopped by a tap, no page turned");
+
+        ESP_LOGI(TAG, "Tweaks test: the last pages of a short chapter");
+        press(INPUT_LONG_PRESS, 1, 500);
+        press(INPUT_ROTATE_RIGHT, 1, 300);
+        real_click(600);
+        press(INPUT_ROTATE_RIGHT, 1, 300);
+        real_click(1000);
+        books_info("chapter 2, its first page");
+        real_click(1000);
+        books_info("its last page, line 10 at the top");
+        wait_ms(1800);
+        snapshot("last-page");
+        app_manager_go_home();
+        wait_ms(500);
+        app_manager_open(10);
+        wait_ms(800);
+        real_click(1000);
+        books_info("opened again, the same line at the top");
+        press(INPUT_ROTATE_LEFT, 1, 900);
+        books_info("one line back");
+        press(INPUT_ROTATE_RIGHT, 1, 900);
+        tap_finger(206, 206);
+        books_info("a tap, on to chapter 3");
+        app_manager_go_home();
+        wait_ms(500);
+        if (find_book(quoted, &found)) {
+            book_forget_place(&found);
+        }
+        settings_set_book_scroll(scroll_was);
+    }
+
+    ESP_LOGI(TAG, "Tweaks test: Radio, with no sound");
+    while (!net_connected()) {
+        wait_ms(500);
+    }
+    for (int i = 0; i < 7; i++) {  // home, with Clock chosen
+        app_manager_open(6);
+    }
+    app_manager_go_home();
+    wait_ms(800);
+    snapshot("home-clock");
+    int volume_was = settings_volume();
+    lvgl_port_lock(0);
+    settings_set_volume(0);
+    lvgl_port_unlock();
+    app_manager_open(5);
+    int christmas = -1;
+    for (int i = 0; i < radio_station_count; i++) {
+        christmas = strcmp(radio_stations[i].name, "Christmas") == 0 ? i : christmas;
+    }
+    for (int i = 0; i < christmas; i++) {
+        press(INPUT_ROTATE_RIGHT, 1, 100);
+    }
+    int64_t t0 = esp_timer_get_time();
+    real_click(8000);
+    char playing[128];
+    radio_title(playing, sizeof(playing));
+    ESP_LOGI(TAG, "Tweaks test: station %d, state %d (3 is playing), title \"%s\"", radio_station(), radio_state(), playing);
+    snapshot("radio");
+    while (!screen_is_off() && esp_timer_get_time() - t0 < 80000000) {
+        wait_ms(100);
+    }
+    ESP_LOGI(TAG, "Tweaks test: the screen turned off %d ms after the click (about 60000 expected)",
+             (int)((esp_timer_get_time() - t0) / 1000));
+    log_screen("left alone for a minute", true);
+    real_click(600);
+    log_screen("a click", false);
+    ESP_LOGI(TAG, "Tweaks test: that click left it playing %d (1 expected)", radio_playing());
+
+    screen_test_wait(3000);
+    wait_ms(4000);
+    log_screen("left alone again", true);
+    press(INPUT_ROTATE_RIGHT, 1, 300);
+    log_screen("a turn", false);
+    int first = settings_volume();
+    press(INPUT_ROTATE_RIGHT, 1, 300);
+    ESP_LOGI(TAG, "Tweaks test: volume %d after the turn that woke it, %d after the next (0 and 5 expected)", first,
+             settings_volume());
+    lvgl_port_lock(0);
+    settings_set_volume(0);
+    radio_volume_changed();
+    lvgl_port_unlock();
+    wait_ms(4000);
+    log_screen("left alone", true);
+    tap_finger(206, 206);
+    log_screen("a touch", false);
+    wait_ms(4000);
+    log_screen("left alone", true);
+    char choices[2][ASK_CHOICE_LEN] = { "Yes", "No" };
+    ask_show("Did this wake it?", choices, 2, "none");
+    wait_ms(700);
+    log_screen("a question", false);
+    wait_ms(4000);
+    log_screen("while the question is up", false);
+    app_manager_inject(INPUT_CLICK);
+    ESP_LOGI(TAG, "Tweaks test: answered %d (0 expected), still playing %d (1 expected)", ask_wait(3000), radio_playing());
+    app_manager_go_home();
+    wait_ms(4000);
+    log_screen("on the home screen", true);
+    app_manager_inject(INPUT_PRESS_DOWN);
+    wait_ms(1100);
+    app_manager_inject(INPUT_LONG_PRESS);
+    app_manager_inject(INPUT_PRESS_UP);
+    wait_ms(300);
+    log_screen("a hold", false);
+    app_manager_open(10);
+    wait_ms(5000);
+    log_screen("in Books", false);
+    app_manager_go_home();
+    radio_stop();
+    wait_ms(5000);
+    log_screen("on the home screen with the radio stopped", false);
+
+    screen_test_wait(0);
+    settings_set_volume(volume_was);
+    settings_save();
+    ESP_LOGI(TAG, "Tweaks test: finished, with the volume back to %d", settings_volume());
+    log_memory("after the tweaks test");
+}
+
+static void books_knob_test(void)
+{
+    char quoted[130];
+    static book_t found;
+    bool scroll_was = settings_book_scroll();
+    if (!choose_new_book(quoted, sizeof(quoted))) {
+        return;
+    }
+    settings_set_book_scroll(false);
+    press(INPUT_CLICK, 1, 1000);
+    books_info("opened");
+
+    ESP_LOGI(TAG, "Knob test: slowly, 5 expected: %d", turn_knob(INPUT_ROTATE_RIGHT, 5, 400));
+    turn_knob(INPUT_ROTATE_RIGHT, 10, 125);
+    turn_knob(INPUT_ROTATE_RIGHT, 10, 85);
+    turn_knob(INPUT_ROTATE_RIGHT, 20, 40);
+    snapshot("after-fast");
+    for (int i = 0; i < 8; i++) {  // fast, and then straight back
+        app_manager_inject(INPUT_ROTATE_RIGHT);
+        wait_ms(40);
+    }
+    ESP_LOGI(TAG, "Knob test: back one at once after turning fast, -1 expected: %d", turn_knob(INPUT_ROTATE_LEFT, 1, 40));
+    turn_knob(INPUT_ROTATE_LEFT, 20, 40);
+    int64_t t0 = esp_timer_get_time();
+    turn_knob(INPUT_ROTATE_RIGHT, 60, 40);
+    ESP_LOGI(TAG, "Knob test: 60 fast turns took %d ms", (int)((esp_timer_get_time() - t0) / 1000));
+
+    static const char *const shots[] = { "focus-1", "focus-2", "focus-3", "focus-4", "focus-5", "focus-6" };
+    for (int i = 0; i < 6; i++) {
+        press(INPUT_CLICK, 1, 2200 + i * 370);
+        snapshot(shots[i]);
+        books_info(shots[i]);
+        app_manager_inject(INPUT_PRESS_DOWN);
+        app_manager_inject(INPUT_PRESS_UP);
+        wait_ms(400);
+        app_manager_inject(INPUT_CLICK);  // the end of that press
+        wait_ms(400);
+        app_manager_inject(INPUT_PRESS_DOWN);  // the start of the next one
+        app_manager_inject(INPUT_PRESS_UP);
+        wait_ms(200);
+    }
+
+    press(INPUT_LONG_PRESS, 1, 500);
+    press(INPUT_ROTATE_RIGHT, 1, 300);  // Chapters
+    press(INPUT_CLICK, 1, 500);
+    for (int i = 0; i < 8; i++) {
+        app_manager_inject(INPUT_ROTATE_RIGHT);
+        wait_ms(40);
+    }
+    wait_ms(500);
+    snapshot("chapters-fast");
+    press(INPUT_CLICK, 1, 800);
+    books_info("8 fast turns down the chapters");
+    app_manager_go_home();
+    wait_ms(500);
+
+    if (find_book(quoted, &found)) {
+        book_forget_place(&found);
+    }
+    settings_set_book_scroll(scroll_was);
+    settings_save();
+    ESP_LOGI(TAG, "Knob test: finished, and forgot its place in %s", quoted);
+    log_memory("after the knob test");
 }
 
 static uint8_t *fetch(const char *url, size_t *len)
@@ -1245,13 +1903,14 @@ void app_main(void)
     voice_init();
     radio_init();
 
+    screen_init();  // first of all, as waking the screen uses up a press
     alarm_init();  // before messages, so a ringing alarm gets the knob first
     countdown_init();
     messages_init();
     camera_init();  // only once the messages are loaded, see start_chip()
 
     static const app_t *const apps[] = { &app_messages, &app_recorder, &app_camera, &app_photos, &app_sounds, &app_radio, &app_clock,
-                                          &app_draw, &app_games, &app_translate, &app_settings };
+                                          &app_draw, &app_games, &app_translate, &app_books, &app_settings };
     app_manager_start(apps, sizeof(apps) / sizeof(apps[0]));
 
     net_start();  // Wi-Fi and the API, if 'make wifi' has been run
@@ -1266,6 +1925,14 @@ void app_main(void)
         scroll_test();
     } else if (SELF_TEST == 5) {
         clock_test();
+    } else if (SELF_TEST == 14) {
+        tweaks_test();
+    } else if (SELF_TEST == 13) {
+        books_scroll_test();
+    } else if (SELF_TEST == 12) {
+        books_knob_test();
+    } else if (SELF_TEST == 11) {
+        books_test();
     } else if (SELF_TEST == 10) {
         // Needs a bigger stack than this task has.
         xTaskCreateWithCaps(translate_test_task, "test", 12 * 1024, NULL, 4, NULL, MALLOC_CAP_SPIRAM);

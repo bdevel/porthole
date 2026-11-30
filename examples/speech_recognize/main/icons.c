@@ -152,17 +152,16 @@ void icon_draw(lv_draw_ctx_t *ctx, const lv_area_t *area, icon_t icon, lv_color_
         break;
     }
     case ICON_CLOCK: {
-        lv_coord_t bw = u * 88 / 100, bh = u * 52 / 100, t = u * 9 / 100;
-        rect(ctx, c, cx - bw, cy - bh, cx + bw, cy + bh, u * 18 / 100);                            // case
-        rect(ctx, lv_color_black(), cx - bw + t, cy - bh + t, cx + bw - t, cy + bh - t, u * 10 / 100);  // display
-        lv_coord_t h = u * 28 / 100, w = u * 24 / 100;
-        for (int side = -1; side <= 1; side += 2) {  // a 0 on each side of the colon
-            lv_coord_t x = cx + side * u * 42 / 100;
-            rect(ctx, c, x - w, cy - h, x + w, cy + h, t);
-            rect(ctx, lv_color_black(), x - w + t, cy - h + t, x + w - t, cy + h - t, 2);
-        }
-        rect(ctx, c, cx - t / 2, cy - h / 2 - t / 2, cx + t / 2, cy - h / 2 + t / 2, 2);
-        rect(ctx, c, cx - t / 2, cy + h / 2 - t / 2, cx + t / 2, cy + h / 2 + t / 2, 2);
+        lv_coord_t r = u * 78 / 100, t = u * 11 / 100, h = u * 5 / 100;
+        rect(ctx, c, cx - r, cy - r, cx + r, cy + r, LV_RADIUS_CIRCLE);                                  // rim
+        rect(ctx, lv_color_black(), cx - r + t, cy - r + t, cx + r - t, cy + r - t, LV_RADIUS_CIRCLE);  // face
+        lv_coord_t in = u * 50 / 100, out = u * 58 / 100, m = u * 3 / 100;
+        rect(ctx, c, cx - m, cy - out, cx + m, cy - in, 2);                  // 12, 6, 9 and 3
+        rect(ctx, c, cx - m, cy + in, cx + m, cy + out, 2);
+        rect(ctx, c, cx - out, cy - m, cx - in, cy + m, 2);
+        rect(ctx, c, cx + in, cy - m, cx + out, cy + m, 2);
+        rect(ctx, c, cx - h, cy - u * 42 / 100, cx + h, cy + h, h);          // hands
+        rect(ctx, c, cx - h, cy - h, cx + u * 32 / 100, cy + h, h);
         break;
     }
     case ICON_DRAW: {
@@ -261,6 +260,25 @@ void icon_draw(lv_draw_ctx_t *ctx, const lv_area_t *area, icon_t icon, lv_color_
                  cx - u * (k ? 34 : 6) / 100, cy - u * (40 - k * 22) / 100, 3);
             rect(ctx, lv_color_black(), cx, cy + u * (4 + k * 22) / 100, cx + u * (k ? 34 : 64) / 100,
                  cy + u * (12 + k * 22) / 100, 3);
+        }
+        break;
+    }
+    case ICON_BOOK: {
+        for (int side = -1; side <= 1; side += 2) {  // two pages, a little lower at the outside
+            lv_point_t page[4] = {
+                { cx + side * u * 4 / 100, cy - u * 48 / 100 }, { cx + side * u * 88 / 100, cy - u * 62 / 100 },
+                { cx + side * u * 88 / 100, cy + u * 46 / 100 }, { cx + side * u * 4 / 100, cy + u * 60 / 100 },
+            };
+            lv_draw_rect_dsc_t d;
+            lv_draw_rect_dsc_init(&d);
+            d.bg_color = c;
+            d.bg_opa = LV_OPA_COVER;
+            lv_draw_polygon(ctx, &d, page, 4);
+            lv_coord_t x1 = side < 0 ? cx - u * 74 / 100 : cx + u * 20 / 100;
+            for (int k = 0; k < 4; k++) {  // lines of text
+                lv_coord_t y = cy - u * (34 - k * 20) / 100;
+                rect(ctx, lv_color_black(), x1, y, x1 + u * (k == 3 ? 32 : 54) / 100, y + u * 6 / 100, 2);
+            }
         }
         break;
     }

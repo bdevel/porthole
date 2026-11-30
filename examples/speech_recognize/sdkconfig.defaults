@@ -97,3 +97,7 @@ CONFIG_LV_USE_LARGE_COORD=y
 
 # Build for speed. The default is for debugging, and drawing is far slower
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# Big words in Books
+CONFIG_LV_FONT_MONTSERRAT_36=y
+CONFIG_LV_FONT_MONTSERRAT_48=y

@@ -10,8 +10,27 @@
 
 static void (*driver_read)(lv_indev_drv_t *drv, lv_indev_data_t *data);
 
+static volatile bool testing;
+static lv_point_t test_point;
+
+void touch_test_press(int x, int y)
+{
+    test_point = (lv_point_t){ x, y };
+    testing = true;
+}
+
+void touch_test_lift(void)
+{
+    testing = false;
+}
+
 static void steady_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
+    if (testing) {
+        data->state = LV_INDEV_STATE_PRESSED;
+        data->point = test_point;
+        return;
+    }
     static lv_point_t last;
     static int64_t last_us;
     static bool down;

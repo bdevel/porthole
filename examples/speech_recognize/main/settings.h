@@ -16,7 +16,7 @@ void settings_set_volume(int v);
 int settings_light(void);         // LED brightness, 0 (off) to 100 percent
 void settings_set_light(int percent);
 
-int settings_screen(void);        // display backlight, 10 to 100 percent
+int settings_screen(void);        // display backlight, 5 to 100 percent
 void settings_set_screen(int percent);
 
 bool settings_clock_24h(void);
@@ -34,6 +34,10 @@ int settings_herd_best(void);       // best score in Sheepdog
 void settings_set_herd_best(int score);
 int settings_nectar_best(void);     // best score in Hummingbird
 void settings_set_nectar_best(int score);
+bool settings_book_scroll(void);    // reading by scrolling, not one word at a time
+void settings_set_book_scroll(bool scroll);
+int settings_book_wpm(void);        // reading speed, in words a minute
+void settings_set_book_wpm(int wpm);
 bool settings_rtc_set(void);        // this firmware has set the clock chip
 void settings_set_rtc_set(bool set);
 

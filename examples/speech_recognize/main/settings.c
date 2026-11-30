@@ -15,10 +15,12 @@ static const char *TAG = "settings";
 static int volume = 75;
 static int light = 10;     // the LED is very bright at full power
 static int screen = 100;
+#define SCREEN_MIN (5)     // percent, the dimmest it can be and still be seen
 static uint32_t led_rgb;   // what led_show() was last asked to show
 static int clock_24h, rtc_set;
 static int alarm_on, alarm_minutes = 7 * 60;
 static int timer_seconds = 5 * 60, drive_best, pairs_best, herd_best, nectar_best;
+static int book_wpm = 300, book_scroll = 1;
 static char listener[160];
 static int64_t listener_seen_us = -1;
 
@@ -45,7 +47,7 @@ void settings_load(void)
             } else if (strcmp(key, "light") == 0) {
                 light = clamp(atoi(val), 0, 100);
             } else if (strcmp(key, "screen") == 0) {
-                screen = clamp(atoi(val), 10, 100);
+                screen = clamp(atoi(val), SCREEN_MIN, 100);
             } else if (strcmp(key, "clock_24h") == 0) {
                 clock_24h = atoi(val) != 0;
             } else if (strcmp(key, "alarm_on") == 0) {
@@ -62,6 +64,10 @@ void settings_load(void)
                 settings_set_herd_best(atoi(val));
             } else if (strcmp(key, "nectar_best") == 0) {
                 settings_set_nectar_best(atoi(val));
+            } else if (strcmp(key, "book_scroll") == 0) {
+                book_scroll = atoi(val) != 0;
+            } else if (strcmp(key, "book_wpm") == 0) {
+                settings_set_book_wpm(atoi(val));
             } else if (strcmp(key, "rtc_set") == 0) {
                 rtc_set = atoi(val) != 0;
             } else if (strcmp(key, "listener") == 0) {
@@ -87,8 +93,9 @@ void settings_save(void)
     fprintf(f, "volume=%d\nlight=%d\nscreen=%d\nlistener=%s\n", volume, light, screen, listener);
     fprintf(f, "clock_24h=%d\nalarm_on=%d\nalarm_minutes=%d\nrtc_set=%d\n", clock_24h, alarm_on, alarm_minutes,
             rtc_set);
-    fprintf(f, "timer_seconds=%d\ndrive_best=%d\npairs_best=%d\nherd_best=%d\nnectar_best=%d\n", timer_seconds,
-            drive_best, pairs_best, herd_best, nectar_best);
+    fprintf(f, "timer_seconds=%d\ndrive_best=%d\npairs_best=%d\nherd_best=%d\nnectar_best=%d\nbook_wpm=%d\nbook_scroll=%d\n",
+            timer_seconds, drive_best, pairs_best, herd_best, nectar_best, book_wpm,
+            book_scroll);
     fclose(f);
 }
 
@@ -139,6 +146,11 @@ void settings_set_herd_best(int score) { herd_best = clamp(score, 0, 9999999); }
 int settings_nectar_best(void) { return nectar_best; }
 void settings_set_nectar_best(int score) { nectar_best = clamp(score, 0, 9999999); }
 
+bool settings_book_scroll(void) { return book_scroll; }
+void settings_set_book_scroll(bool scroll) { book_scroll = scroll; }
+int settings_book_wpm(void) { return book_wpm; }
+void settings_set_book_wpm(int wpm) { book_wpm = clamp(wpm, 100, 1000); }
+
 int settings_volume(void) { return volume; }
 int settings_light(void) { return light; }
 int settings_screen(void) { return screen; }
@@ -156,7 +168,7 @@ void settings_set_light(int percent)
 
 void settings_set_screen(int percent)
 {
-    screen = clamp(percent, 10, 100);
+    screen = clamp(percent, SCREEN_MIN, 100);
     bsp_lcd_brightness_set(screen);
 }
 

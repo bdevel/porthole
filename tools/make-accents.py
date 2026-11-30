@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Makes the Watcher's Vietnamese and Spanish letters, as LVGL fonts.
+"""Makes the Watcher's accented letters and curly punctuation, as LVGL fonts.
 
-LVGL's built-in Montserrat only has plain letters. This draws the accented ones
-from the same font file, and fonts.c uses them when the built-in font does not
-have a letter. Needs ImageMagick. You only need it to change the letters:
+LVGL's built-in Montserrat only has plain letters. This draws the others from
+the same font file, and fonts.c uses them when the built-in font does not have
+a letter. The list is letters() in make_book.py. Needs ImageMagick. You only
+need it to change the letters:
 
   tools/make-accents.py
 """
@@ -12,23 +13,17 @@ import re
 import struct
 import subprocess
 import sys
-import unicodedata
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from make_book import letters  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 TTF = os.path.join(ROOT, "components/lvgl/scripts/built_in_font/Montserrat-Medium.ttf")
 BUILT_IN = os.path.join(ROOT, "components/lvgl/src/font/lv_font_montserrat_%d.c")
 OUT = os.path.join(ROOT, "examples/speech_recognize/main/font_accents_%d.c")
-SIZES = (20, 28)
-LINE = {20: (22, 4), 28: (30, 5)}  # line height and base line, the same as the built-in fonts
-
-
-def letters():
-    found = set("đĐáéíóúüñÁÉÍÓÚÜÑ¿¡«»ªº")
-    for base in "aăâeêioôơuưy":
-        for tone in ("", "̀", "́", "̃", "̉", "̣"):
-            letter = unicodedata.normalize("NFC", base + tone)
-            found |= {letter, letter.upper()}
-    return sorted(c for c in found if ord(c) > 127)
+SIZES = (20, 28, 36, 48)
+LINE = {20: (22, 4), 28: (30, 5), 36: (40, 7), 48: (52, 9)}  # line height and base line, the same as the built-in fonts
 
 
 class Widths:
@@ -99,7 +94,7 @@ def check(widths, size):
 
 def make(widths, size):
     bitmap, glyphs, points = [], [], []
-    for letter in letters():
+    for letter in sorted(letters()):
         rows, x, y = draw(letter, size)
         glyphs.append(f"    {{.bitmap_index = {len(bitmap)}, .adv_w = {widths.advance(letter, size)}, "
                       f".box_w = {len(rows[0])}, .box_h = {len(rows)}, .ofs_x = {x}, .ofs_y = {y}}},  // {letter}")
@@ -109,13 +104,13 @@ def make(widths, size):
         bitmap += [levels[i] << 4 | levels[i + 1] for i in range(0, len(levels), 2)]
     first = points[0]
     name = f"font_accents_{size}"
-    data = "\n".join("    " + " ".join(f"0x{b:02X}," for b in bitmap[i:i + 16]) for i in range(0, len(bitmap), 16))
-    offsets = "\n".join("    " + " ".join(f"{p - first}," for p in points[i:i + 16]) for i in range(0, len(points), 16))
+    data = "\n".join("".join(f"{b}," for b in bitmap[i:i + 32]) for i in range(0, len(bitmap), 32))
+    offsets = "\n".join("".join(f"{p - first}," for p in points[i:i + 32]) for i in range(0, len(points), 32))
     height, base = LINE[size]
     nl = "\n"
     with open(OUT % size, "w") as f:
         f.write(f"""// Made by tools/make-accents.py from Montserrat Medium (SIL Open Font License).
-// Vietnamese and Spanish letters at {size} px. Do not edit.
+// Accented letters and curly punctuation at {size} px. Do not edit.
 
 #include "lvgl.h"
 
@@ -156,6 +151,9 @@ const lv_font_t {name} = {{
 
 def main():
     widths = Widths(TTF)
+    absent = [c for c in sorted(letters()) if not widths.glyph.get(ord(c))]
+    if absent:
+        sys.exit("Montserrat does not have: " + " ".join(f"{c} (U+{ord(c):04X})" for c in absent))
     for size in SIZES:
         width, edge = check(widths, size)
         print(f"{size} px, plain letters against the built-in font: widths differ by at most {width}/16 of a pixel, "

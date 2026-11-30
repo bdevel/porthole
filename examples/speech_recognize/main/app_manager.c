@@ -2,6 +2,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "iot_button.h"
 #include "iot_knob.h"
 #include "sensecap-watcher.h"
@@ -110,25 +111,32 @@ static void home_refresh(void)
     lv_label_set_text(home_dots, dots);
 }
 
-// The line at the top: the time, if it is known, and the battery.
-static void show_status(void)
+void app_status_text(char *buf, size_t n)
 {
-    static int percent = -1, age;
-    if (percent < 0 || ++age >= 30) {  // reading it is slow, and it changes slowly
+    static int percent;
+    static int64_t read_us = -1;
+    int64_t now_us = esp_timer_get_time();
+    if (read_us < 0 || now_us - read_us > 30000000) {  // reading it is slow, and it changes slowly
         percent = bsp_battery_get_percent();
-        age = 0;
+        read_us = now_us;
     }
     const char *battery = percent > 85 ? LV_SYMBOL_BATTERY_FULL : percent > 60 ? LV_SYMBOL_BATTERY_3
                           : percent > 35 ? LV_SYMBOL_BATTERY_2 : percent > 10 ? LV_SYMBOL_BATTERY_1
                           : LV_SYMBOL_BATTERY_EMPTY;
-    char t[16] = "", text[64];
+    char t[16] = "";
     const char *suffix = "";
     struct tm now;
     if (clock_local(&now)) {
         clock_format(now.tm_hour, now.tm_min, t, sizeof(t), &suffix);
     }
-    snprintf(text, sizeof(text), "%s%s%s%s%s %d%%%s", t, suffix[0] ? " " : "", suffix, t[0] ? "    " : "", battery,
+    snprintf(buf, n, "%s%s%s%s%s %d%%%s", t, suffix[0] ? " " : "", suffix, t[0] ? "    " : "", battery,
              percent, power_on_usb() ? " " LV_SYMBOL_CHARGE : "");
+}
+
+static void show_status(void)
+{
+    char text[64];
+    app_status_text(text, sizeof(text));
     if (strcmp(lv_label_get_text(home_status), text) != 0) {
         lv_label_set_text(home_status, text);
     }
@@ -234,6 +242,7 @@ static void dispatch_cb(lv_timer_t *t)
 {
     input_event_t ev;
     while (xQueueReceive(input_q, &ev, 0) == pdTRUE) {
+        lv_disp_trig_activity(NULL);  // LVGL only knows about touches
         if (run_hooks(ev)) {
             continue;  // an overlay such as a question took it
         }

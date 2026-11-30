@@ -50,6 +50,8 @@ void app_manager_add_input_hook(bool (*hook)(input_event_t ev));
 void app_manager_show(const app_t *app);
 // The open app, or NULL on the home screen.
 const app_t *app_manager_active(void);
+// The time, if it is known, and the battery, such as "3:42 PM  (battery) 85%".
+void app_status_text(char *buf, size_t n);
 // Redraws the home screen, for example after a badge count changed.
 void app_manager_refresh_home(void);
 
@@ -63,9 +65,9 @@ void app_manager_refresh_home(void);
 #define COLOR_BLUE   lv_color_hex(0x1E88E5)
 #define COLOR_AMBER  lv_color_hex(0xFFB300)
 
-// Montserrat, with Vietnamese and Spanish letters. Set up by fonts_init(),
-// which must run before anything is drawn.
-extern lv_font_t font_body, font_title;
+// Montserrat, with accented letters and curly punctuation. Set up by
+// fonts_init(), which must run before anything is drawn.
+extern lv_font_t font_body, font_title, font_36, font_48;
 void fonts_init(void);
 #define FONT_TITLE (&font_title)   // 28 px
 #define FONT_BODY  (&font_body)    // 20 px

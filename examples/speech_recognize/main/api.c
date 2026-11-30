@@ -23,6 +23,7 @@
 #include "sensecap-watcher.h"
 #include "api.h"
 #include "apps.h"
+#include "book_store.h"
 #include "messages.h"
 #include "net.h"
 #include "settings.h"
@@ -676,6 +677,70 @@ static esp_err_t post_listener(httpd_req_t *req)
     return reply(req, "200 OK", o);
 }
 
+/* ---------- POST /book ---------- */
+
+// Adds a book, or a newer version of one. It goes straight to the SD card, as
+// it can be bigger than the memory. There is no way to read books back.
+static esp_err_t post_book(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return fail(req, "401 Unauthorized", "missing or wrong token");
+    }
+    char query[64] = "", id[16] = "";
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "id", id, sizeof(id)) != ESP_OK || !book_id_ok(id)) {
+        return fail(req, "400 Bad Request", "id must be 8 capital letters or digits");
+    }
+    if (req->content_len == 0 || req->content_len > BOOK_MAX_BYTES) {
+        return fail(req, "413 Payload Too Large", "a book must be under 16 MB");
+    }
+    if (!sdcard_ok) {
+        return fail(req, "507 Insufficient Storage", "there is no SD card");
+    }
+    if (books_is_open(id)) {
+        return fail(req, "409 Conflict", "that book is open on the Watcher, close it first");
+    }
+    book_upload_t u;
+    if (!book_upload_begin(&u, id)) {
+        return fail(req, "507 Insufficient Storage", "could not write to the SD card");
+    }
+    int64_t t0 = esp_timer_get_time();
+    int timeouts = 0;
+    while (u.total < req->content_len) {
+        size_t space;
+        uint8_t *to = book_upload_space(&u, &space);
+        size_t left = req->content_len - u.total;
+        int r = httpd_req_recv(req, (char *)to, left < space ? left : space);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) {
+            continue;
+        }
+        if (r <= 0) {
+            ESP_LOGW(TAG, "The book stopped after %u of %u bytes", (unsigned)u.total, (unsigned)req->content_len);
+            book_upload_cancel(&u);
+            return ESP_FAIL;  // closes the connection
+        }
+        if (!book_upload_added(&u, r)) {
+            book_upload_cancel(&u);
+            fail(req, "507 Insufficient Storage", "the SD card is full or cannot be written");
+            return ESP_FAIL;
+        }
+    }
+    // It may have been opened meanwhile, and it must not change under the reader.
+    if (books_is_open(id)) {
+        book_upload_cancel(&u);
+        return fail(req, "409 Conflict", "that book is open on the Watcher, close it first");
+    }
+    size_t total = u.total;
+    if (!book_upload_end(&u)) {
+        return fail(req, "400 Bad Request", "that is not a whole book for this version of the Watcher");
+    }
+    ESP_LOGI(TAG, "Received a book of %u bytes in %d ms", (unsigned)total, (int)((esp_timer_get_time() - t0) / 1000));
+    books_changed();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "id", id);
+    return reply(req, "200 OK", o);
+}
+
 /* ---------- GET /status and / ---------- */
 
 static esp_err_t get_status(httpd_req_t *req)
@@ -721,6 +786,7 @@ void api_start(void)
         { .uri = "/ask",     .method = HTTP_POST, .handler = post_ask },
         { .uri = "/status",  .method = HTTP_GET,  .handler = get_status },
         { .uri = "/listener", .method = HTTP_POST, .handler = post_listener },
+        { .uri = "/book",    .method = HTTP_POST, .handler = post_book },
         { .uri = "/",        .method = HTTP_GET,  .handler = get_root },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {

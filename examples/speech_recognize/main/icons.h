@@ -12,7 +12,7 @@ typedef enum {
     ICON_MESSAGE,  // speech bubble
     ICON_GEAR,     // cog wheel
     ICON_RADIO,    // a little radio with an aerial
-    ICON_CLOCK,    // a digital clock
+    ICON_CLOCK,    // a round clock with hands
     ICON_DRAW,     // a pencil and the line it drew
     ICON_GAMES,    // a game controller
     ICON_CAR,      // a car from the side
@@ -20,6 +20,7 @@ typedef enum {
     ICON_SHEEP,    // a sheep from the side
     ICON_FLOWER,   // a flower with a stem
     ICON_TRANSLATE,  // two speech bubbles
+    ICON_BOOK,     // an open book
 } icon_t;
 
 // Draws icon centred in area. scale is a percentage of the area (100 = fill).

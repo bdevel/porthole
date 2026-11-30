@@ -265,6 +265,31 @@ def cmd_ask(args, settings):
     print(result["answer"])
 
 
+def cmd_book(args, settings):
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import make_book
+
+    failed = False
+    for path in args.epub:
+        try:
+            book_id, data, info = make_book.convert(path)
+        except Exception as e:  # noqa: BLE001, a broken book must not stop the others
+            print(f"Could not convert {path}: {e}", file=sys.stderr)
+            failed = True
+            continue
+        print(make_book.describe(info))
+        t0 = time.time()
+        try:
+            request(settings, "POST", f"/book?id={book_id}", data, "application/octet-stream", timeout=300)
+            print(f"  sent {len(data) // 1024} KB in {time.time() - t0:.1f} s")
+        except SystemExit as e:  # request() gives up with SystemExit
+            print(f"  could not send it: {e}", file=sys.stderr)
+            failed = True
+    if failed:
+        sys.exit(1)
+
+
 def cmd_status(args, settings):
     print(json.dumps(request(settings, "GET", "/status"), indent=2))
 
@@ -745,6 +770,10 @@ def main():
     a.add_argument("--timeout", type=int, default=120, help="seconds to wait (default 120)")
     a.add_argument("--sound", help="default chime")
     a.set_defaults(run=cmd_ask)
+
+    b = sub.add_parser("book", help="add books to the Books app, from EPUB files")
+    b.add_argument("epub", nargs="+")
+    b.set_defaults(run=cmd_book)
 
     li = sub.add_parser("listen", help="receive hold to talk from the Watcher and transcribe it")
     li.add_argument("--port", type=int, default=8787)

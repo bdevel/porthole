@@ -19,6 +19,7 @@ extern const app_t app_clock;
 extern const app_t app_draw;
 extern const app_t app_games;
 extern const app_t app_translate;
+extern const app_t app_books;
 
 // Background work each app needs before it is first opened.
 void recorder_init(void);
@@ -44,6 +45,13 @@ bool translate_test_result(int direction, const char **heard, const char **trans
 bool messages_test_select_both(void);
 void messages_test_open_picture(int id);
 bool messages_picture_is_open(void);
+
+// For uploads, safe from any task: whether this book is being read, and that
+// there is a new one to list.
+bool books_is_open(const char *id);
+void books_changed(void);
+// For self tests: what Books is showing, and how many words come before this one.
+void books_test_info(char *buf, size_t n, uint32_t *done);
 
 // Puts the LED back to what unread messages want shown.
 void messages_refresh_light(void);

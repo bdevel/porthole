@@ -4,7 +4,7 @@ The Watcher has a small HTTP API on your Wi-Fi. Anything that can make a web req
 
 New messages pop up over whatever app is open, with a sound and (optionally) the LED in a colour of your choice. They collect in the **Messages** app, which is first on the home screen.
 
-The API can only show things on the Watcher. It has no way to read the camera, microphone or SD card.
+The API can only show things on the Watcher and add books. It has no way to read the camera, microphone or SD card, including which books you have or are reading.
 
 ## Setup
 
@@ -255,6 +255,10 @@ Only one question can be on screen at a time. A second one gets `409 Conflict`.
 ```
 
 Tells the Watcher where to send hold to talk recordings. `watcher listen` does this for you every 30 seconds, and sends an empty `url` when it stops. The Watcher POSTs each recording there as `audio/wav`, with the same `Authorization` header, and expects `{"text": "...", "name": "Mac"}` back.
+
+### `POST /book?id=XXXXXXXX`
+
+Adds a book to the Books app, or replaces one with the same id (8 capital letters or digits). The body is a `.BOK` file of up to 16 MB, made by [tools/make_book.py](tools/make_book.py), which also describes the format. `watcher book` does all of this for you. The Watcher checks the whole file before it adds it, and answers 409 if that book is open.
 
 ### `GET /status`
 
