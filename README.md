@@ -1,8 +1,19 @@
-# SenseCAP Watcher
+# Porthole
 
-## Introduction
+Porthole is a personal firmware for the [SenseCAP Watcher](https://www.seeedstudio.com/watcher), the small round screen with a knob. It replaces the factory app with a home screen of apps: messages and voice chat with your computer, a recorder, camera and photos, internet radio, a clock with an alarm and a timer, drawing, games, translation, books and a Bluetooth scanner. Everything runs on the Watcher, and the chat goes to a program on your own computer on the same Wi-Fi.
 
-The project provides basic SDK for the SenseCAP Watcher, as well as the examples for getting started. It is based on the [ESP-IDF](https://github.com/espressif/esp-idf).
+It is built on Seeed Studio's [SenseCAP Watcher SDK](https://github.com/Seeed-Studio/SenseCAP-Watcher-Firmware) and [ESP-IDF](https://github.com/espressif/esp-idf), and it is not made or supported by Seeed. The firmware is in `examples/speech_recognize` (the name of the SDK example it grew from), and the tools for your computer are in `tools/`. Seeed's other examples and the factory firmware are still here, unchanged.
+
+### Quick start
+
+You need a Mac (other systems should work, but only macOS has been tried), a Watcher, a microSD card and a USB-C cable.
+
+1. Follow [SETUP.md](SETUP.md) to install ESP-IDF 5.2 and the USB serial driver.
+2. Run `make backup-nvs` once. It saves the Watcher's factory data (its ID and keys) to `backups/`, which git ignores.
+3. Run `make build` once, then `make wifi` and enter your Wi-Fi network name and password. They are built into the firmware, along with a new API token, and stay out of git. To change the network later, run `make wifi` and `make flash` again.
+4. Run `make flash`. The Watcher restarts into the home screen.
+5. Add books with `tools/watcher book my-book.epub` (see [Books](#books)).
+6. To talk to it, install [Claude Code](https://claude.com/claude-code), run `tools/watcher listen --chat` and hold the knob in Messages. Leave it running for chat, translation and messages (see [MESSAGES.md](MESSAGES.md)).
 
 
 ## Getting Started
@@ -165,7 +176,8 @@ to setup the built toolchain used by SSCMA examples. Currently we're using the l
 
 ## Contributing
 
-- If you find any issue in using these examples, or wish to submit an enhancement request, please use the raise a [Issue](https://github.com/Seeed-Studio/SenseCAP-Watcher/issues) or submit a [Pull Request](https://github.com/Seeed-Studio/SenseCAP-Watcher/pulls).
+- For Porthole, open an issue or a pull request in this repository.
+- For Seeed's SDK, examples and factory firmware, use [Seeed's repository](https://github.com/Seeed-Studio/SenseCAP-Watcher-Firmware).
 
 
 ## License

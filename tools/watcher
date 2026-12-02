@@ -7,6 +7,7 @@
   watcher say "Your build finished, all tests passed"    # text to speech, macOS
   watcher ask "Deploy to staging?" Yes No        # prints the answer, exit 0 if answered
   watcher status
+  watcher book my-book.epub                      # add books to the Books app
   watcher listen                                 # hold to talk on the Watcher, text comes here
   watcher listen --command "claude -p"           # ...and the answer goes back to the Watcher
 
