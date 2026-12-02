@@ -7,6 +7,7 @@
 // Starting or stopping bumps a generation number; both tasks notice and drop
 // what they were doing, so switching stations never mixes two streams.
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,13 +24,18 @@
 #include "esp_audio_simple_dec.h"
 #include "esp_aac_dec.h"
 #include "sensecap-watcher.h"
+#include "apps.h"
 #include "net.h"
 #include "settings.h"
 #include "radio.h"
 
 static const char *TAG = "radio";
 
-const radio_station_t radio_stations[] = {
+#define STATIONS_PATH "/sdcard/radio.txt"
+#define STATIONS_MAX  (50)
+
+// Written to radio.txt when there is none.
+static const radio_station_t built_in[] = {
     { "KUOW", "94.9 FM, NPR news, Seattle",
       "http://playerservices.streamtheworld.com/api/livestream-redirect/KUOWFM_HIGH_MP3.mp3" },
     { "KNKX", "88.5 FM, jazz, blues and NPR",
@@ -45,7 +51,139 @@ const radio_station_t radio_stations[] = {
     { "Seattle Sports", "KIRO, 710 AM",
       "http://bonneville.cdnstream1.com/2642_64.mp3" },
 };
-const int radio_station_count = sizeof(radio_stations) / sizeof(radio_stations[0]);
+
+const radio_station_t *radio_stations = built_in;
+int radio_station_count = sizeof(built_in) / sizeof(built_in[0]);
+
+static const char *STATIONS_HELP =
+    "# Radio stations for the Radio app, one per line, in the order shown:\n"
+    "#\n"
+    "#   name | what it is | stream address\n"
+    "#\n"
+    "# The middle part can be left out (name | stream address). The stream must\n"
+    "# be MP3 or AAC over plain http, not https. Lines starting with # are\n"
+    "# ignored. Restart the Watcher after changing this file. Delete it to get\n"
+    "# the built in stations back.\n\n";
+
+// Copies at most n - 1 bytes of s, without cutting a letter in half.
+static void copy_field(char *out, size_t n, const char *s)
+{
+    size_t len = strlen(s);
+    if (len >= n) {
+        len = n - 1;
+        while (len > 0 && ((unsigned char)s[len] & 0xC0) == 0x80) {
+            len--;  // the middle of a UTF-8 letter
+        }
+    }
+    memcpy(out, s, len);
+    out[len] = '\0';
+}
+
+static char *trim(char *s)
+{
+    while (isspace((unsigned char)*s)) {
+        s++;
+    }
+    char *end = s + strlen(s);
+    while (end > s && isspace((unsigned char)end[-1])) {
+        *--end = '\0';
+    }
+    return s;
+}
+
+// One line of radio.txt. False, with the reason, if it is not a station.
+static bool parse_station(char *line, radio_station_t *st, const char **why)
+{
+    char *part[4];
+    int n = 0;
+    for (char *p = line; n < 4; n++) {
+        part[n] = p;
+        char *bar = strchr(p, '|');
+        if (bar == NULL) {
+            n++;
+            break;
+        }
+        *bar = '\0';
+        p = bar + 1;
+    }
+    if (n < 2 || n > 3) {
+        *why = "needs a name and an address, with | between them";
+        return false;
+    }
+    const char *name = trim(part[0]), *url = trim(part[n - 1]);
+    if (*name == '\0') {
+        *why = "has no name";
+        return false;
+    }
+    if (strncmp(url, "http://", 7) != 0) {
+        *why = strncmp(url, "https://", 8) == 0 ? "is https, which the radio cannot play" : "has no http:// address";
+        return false;
+    }
+    if (strlen(url) >= sizeof(st->url)) {
+        *why = "has an address that is too long";
+        return false;
+    }
+    copy_field(st->name, sizeof(st->name), name);
+    copy_field(st->about, sizeof(st->about), n == 3 ? trim(part[1]) : "");
+    copy_field(st->url, sizeof(st->url), url);
+    return true;
+}
+
+static void write_built_in(void)
+{
+    FILE *f = fopen(STATIONS_PATH, "w");
+    if (f == NULL) {
+        ESP_LOGW(TAG, "Could not write %s", STATIONS_PATH);
+        return;
+    }
+    fputs(STATIONS_HELP, f);
+    for (int i = 0; i < sizeof(built_in) / sizeof(built_in[0]); i++) {
+        fprintf(f, "%s | %s | %s\n", built_in[i].name, built_in[i].about, built_in[i].url);
+    }
+    fclose(f);
+    ESP_LOGI(TAG, "Wrote the built in stations to %s", STATIONS_PATH);
+}
+
+static void load_stations(void)
+{
+    if (!sdcard_ok) {
+        return;
+    }
+    FILE *f = fopen(STATIONS_PATH, "r");
+    if (f == NULL) {
+        write_built_in();
+        return;
+    }
+    radio_station_t *list = heap_caps_calloc(STATIONS_MAX, sizeof(*list), MALLOC_CAP_SPIRAM);
+    char *line = heap_caps_malloc(512, MALLOC_CAP_SPIRAM);
+    int count = 0, number = 0;
+    while (list && line && fgets(line, 512, f)) {
+        number++;
+        char *s = trim(line);
+        if (*s == '\0' || *s == '#') {
+            continue;
+        }
+        const char *why = "";
+        if (count == STATIONS_MAX) {
+            ESP_LOGW(TAG, "%s: only the first %d stations are used", STATIONS_PATH, STATIONS_MAX);
+            break;
+        } else if (parse_station(s, &list[count], &why)) {
+            count++;
+        } else {
+            ESP_LOGW(TAG, "%s line %d %s, so it is left out", STATIONS_PATH, number, why);
+        }
+    }
+    fclose(f);
+    heap_caps_free(line);
+    if (count == 0) {
+        ESP_LOGW(TAG, "No stations in %s, using the built in ones", STATIONS_PATH);
+        heap_caps_free(list);
+        return;
+    }
+    radio_stations = list;
+    radio_station_count = count;
+    ESP_LOGI(TAG, "%d stations from %s", count, STATIONS_PATH);
+}
 
 #define BUFFER_BYTES   (96 * 1024)   // about 6 s at 128 kbit/s
 #define START_BYTES    (24 * 1024)   // start playing with about 1.5 s in hand
@@ -407,6 +545,7 @@ static void play_task(void *arg)
 
 void radio_init(void)
 {
+    load_stations();
     esp_audio_dec_register_default();
     esp_audio_simple_dec_register_default();
     sb = xStreamBufferCreateWithCaps(BUFFER_BYTES, 1, MALLOC_CAP_SPIRAM);

@@ -12,16 +12,18 @@ typedef enum {
     RADIO_ERROR,      // could not connect, retrying
 } radio_state_t;
 
+// The stations come from radio.txt on the SD card, one per line. If there is
+// no such file, radio_init() writes one with the built in stations, to edit.
 typedef struct {
-    const char *name;
-    const char *about;
-    const char *url;
+    char name[32];
+    char about[64];
+    char url[224];
 } radio_station_t;
 
-extern const radio_station_t radio_stations[];
-extern const int radio_station_count;
+extern const radio_station_t *radio_stations;
+extern int radio_station_count;
 
-void radio_init(void);
+void radio_init(void);  // after the SD card is mounted
 
 void radio_play(int station);
 void radio_stop(void);

@@ -1,4 +1,4 @@
-// Radio: internet radio stations (see radio.c for the list).
+// Radio: internet radio stations, from radio.txt on the SD card (see radio.h).
 //
 //   stopped: turn to choose a station, click to play
 //   playing: turn for volume, click to stop
@@ -51,8 +51,12 @@ static void draw(void)
     lv_label_set_text(now, t);
 
     char d[48] = "";
-    for (int i = 0; i < radio_station_count && i < 10; i++) {
-        strcat(d, i == sel ? LV_SYMBOL_BULLET " " : "- ");
+    if (radio_station_count > 10) {
+        snprintf(d, sizeof(d), "%d of %d", sel + 1, radio_station_count);
+    } else {
+        for (int i = 0; i < radio_station_count; i++) {
+            strcat(d, i == sel ? LV_SYMBOL_BULLET " " : "- ");
+        }
     }
     lv_label_set_text(dots, d);
     lv_label_set_text(hint, playing ? "Turn for volume, click to stop\n" EXIT_HINT
