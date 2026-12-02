@@ -1124,7 +1124,8 @@ static void show_library(void)
     title = label(FONT_TITLE, COLOR_TEXT, 272, 320);
     author = label(FONT_BODY, COLOR_DIM, 306, 290);
     progress = label(FONT_BODY, ACCENT, 334, 260);
-    position = label(LV_FONT_DEFAULT, COLOR_DIM, 366, 180);
+    position = label(LV_FONT_DEFAULT, COLOR_DIM, 362, 180);
+    lv_label_set_text(label(LV_FONT_DEFAULT, COLOR_DIM, 380, 180), EXIT_HINT);
     show_book();
 }
 
@@ -1408,6 +1409,11 @@ static void leave(void)
 }
 
 /* ---------- for uploads and self tests ---------- */
+
+bool books_reading(void)
+{
+    return ui_alive && view == VIEW_READING;
+}
 
 bool books_is_open(const char *id)
 {

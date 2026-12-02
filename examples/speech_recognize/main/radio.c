@@ -23,6 +23,7 @@
 #include "esp_audio_simple_dec.h"
 #include "esp_aac_dec.h"
 #include "sensecap-watcher.h"
+#include "net.h"
 #include "settings.h"
 #include "radio.h"
 
@@ -283,7 +284,9 @@ static void net_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
+        net_wake();
         stream(station, my_gen, buf);
+        net_rest();
         if (gen == my_gen) {
             vTaskDelay(pdMS_TO_TICKS(2000));  // dropped or refused: try again shortly
         }

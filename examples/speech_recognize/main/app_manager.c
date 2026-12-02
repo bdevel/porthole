@@ -8,6 +8,7 @@
 #include "sensecap-watcher.h"
 #include "alarm.h"
 #include "app.h"
+#include "net.h"
 #include "apps.h"
 
 static const char *TAG = "apps";
@@ -16,6 +17,9 @@ static const app_t *const *apps;
 static int app_count;
 static int selected;
 static const app_t *active;  // NULL on the home screen
+static bool keep_double_click;
+static lv_obj_t *app_status;  // from app_status_create(), or NULL
+
 
 static QueueHandle_t input_q;
 static bool (*input_hooks[4])(input_event_t ev);  // in order of importance
@@ -104,8 +108,8 @@ static void home_refresh(void)
         lv_label_set_text(home_name, cur->name);
     }
 
-    char dots[32] = "";
-    for (int i = 0; i < app_count && i < 12; i++) {
+    char dots[48] = "";
+    for (int i = 0; i < app_count && i < 16; i++) {
         strcat(dots, i == selected ? LV_SYMBOL_BULLET " " : "- ");
     }
     lv_label_set_text(home_dots, dots);
@@ -129,23 +133,47 @@ void app_status_text(char *buf, size_t n)
     if (clock_local(&now)) {
         clock_format(now.tm_hour, now.tm_min, t, sizeof(t), &suffix);
     }
-    snprintf(buf, n, "%s%s%s%s%s %d%%%s", t, suffix[0] ? " " : "", suffix, t[0] ? "    " : "", battery,
-             percent, power_on_usb() ? " " LV_SYMBOL_CHARGE : "");
+    const char *wifi = !net_configured() ? "" : net_connected() ? "   " LV_SYMBOL_WIFI : "   " LV_SYMBOL_WIFI LV_SYMBOL_CLOSE;
+    snprintf(buf, n, "%s%s%s%s%s %d%%%s%s", t, suffix[0] ? " " : "", suffix, t[0] ? "   " : "", battery,
+             percent, power_on_usb() ? " " LV_SYMBOL_CHARGE : "", wifi);
+}
+
+static void update_status(lv_obj_t *label)
+{
+    char text[64];
+    app_status_text(text, sizeof(text));
+    if (strcmp(lv_label_get_text(label), text) != 0) {
+        lv_label_set_text(label, text);
+    }
+}
+
+static void status_deleted_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == app_status) {
+        app_status = NULL;
+    }
+}
+
+lv_obj_t *app_status_create(lv_obj_t *parent)
+{
+    app_status = lv_label_create(parent);
+    lv_obj_set_style_text_color(app_status, COLOR_DIM, 0);
+    lv_obj_add_event_cb(app_status, status_deleted_cb, LV_EVENT_DELETE, NULL);
+    update_status(app_status);
+    return app_status;
 }
 
 static void show_status(void)
 {
-    char text[64];
-    app_status_text(text, sizeof(text));
-    if (strcmp(lv_label_get_text(home_status), text) != 0) {
-        lv_label_set_text(home_status, text);
-    }
+    update_status(home_status);
 }
 
 static void status_cb(lv_timer_t *t)
 {
     if (active == NULL) {
         show_status();
+    } else if (app_status) {
+        update_status(app_status);
     }
 }
 
@@ -172,6 +200,7 @@ static void go_home(void)
     if (active && active->leave) {
         active->leave();
     }
+    keep_double_click = false;
     active = NULL;
 
     lv_obj_t *scr = new_screen();
@@ -198,9 +227,10 @@ static void go_home(void)
     lv_obj_align(home_dots, LV_ALIGN_CENTER, 0, 130);
 
     lv_obj_t *hint = lv_label_create(scr);
-    lv_label_set_text(hint, "Turn to choose, click to open");
+    lv_label_set_text(hint, "Turn to choose, click to open\nDouble click to exit an app");
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(hint, COLOR_DIM, 0);
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -50);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -34);
 
     show_screen(scr);
     home_refresh();
@@ -211,6 +241,7 @@ static void open_app(const app_t *app)
     if (active && active->leave) {
         active->leave();
     }
+    keep_double_click = false;
     ESP_LOGI(TAG, "Opening %s", app->name);
     lv_obj_t *scr = new_screen();
     active = app;
@@ -248,7 +279,7 @@ static void dispatch_cb(lv_timer_t *t)
         }
         if (active == NULL) {
             home_input(ev);
-        } else if (ev == INPUT_DOUBLE_CLICK) {
+        } else if (ev == INPUT_DOUBLE_CLICK && !keep_double_click) {
             ESP_LOGI(TAG, "Back to home");
             go_home();
         } else if (active->on_input) {
@@ -314,6 +345,11 @@ void app_manager_show(const app_t *app)
     if (active != app) {
         open_app(app);
     }
+}
+
+void app_manager_keep_double_click(bool keep)
+{
+    keep_double_click = keep;
 }
 
 const app_t *app_manager_active(void)

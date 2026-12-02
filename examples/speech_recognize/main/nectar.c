@@ -9,8 +9,8 @@
 #define HARD_S        (120.0f)    // speed, sway and closing times are hardest from here
 #define SPEED_FROM    (85.0f)
 #define SPEED_TO      (125.0f)
-#define TIRED_SPEED   (0.6f)      // speed is times this with no energy
-#define FULL_SPEED    (1.45f)     // and this when full
+#define TIRED_SPEED   (0.5f)      // speed is times this with no energy
+#define FULL_SPEED    (1.9f)      // and this when full
 #define TIRED_DRAIN   (0.65f)     // the same for how fast it uses energy
 #define FULL_DRAIN    (1.35f)
 #define SPEED_RATE    (8.0f)      // how quickly the garden speeds up and slows down
@@ -34,6 +34,19 @@
 #define BEES_AFTER_S  (14.0f)
 #define BUMP_COST     (10.0f)
 #define SAFE_S        (1.6f)
+#define GUSTS_AFTER_S (20.0f)
+#define GUST_WARN_S   (1.0f)
+#define GUST_PUSH     (95.0f)     // pixels a second, at its strongest
+#define GUST_MORE     (45.0f)     // and this much more once it is hardest
+#define GUST_SIPPING  (0.35f)     // of that, while holding on to a flower
+#define GUST_SWAY     (1.8f)      // flowers sway up to this many times faster
+#define RIVAL_AFTER_S (16.0f)
+#define RIVAL_SPEED   (290.0f)
+#define RIVAL_SIP     (1.6f)      // it sips this fast, compared to the bird
+#define RIVAL_FROM_X  (285.0f)    // it goes for flowers at least this far across
+#define RIVAL_SHY     (46.0f)     // and leaves if the beak is this close to its flower
+#define RIVAL_AWAY_X  (NECTAR_W + 70.0f)
+
 // The bird's body, from its middle and the height of its beak.
 #define BODY_X        (19.0f)
 #define BODY_UP       (6.0f)
@@ -71,6 +84,20 @@ static float clampf(float v, float lo, float hi)
 static float hard(const nectar_t *g)  // 0 at the start, up to 1
 {
     return fminf(g->time_s / HARD_S, 1);
+}
+
+float nectar_breeze(const nectar_t *g)
+{
+    return g->time_s > SWAY_AFTER_S ? 0.3f + 0.7f * hard(g) : 0;
+}
+
+float nectar_gust(const nectar_t *g)
+{
+    float blown = g->gust_len_s - g->gust_s;
+    if (g->gust_s <= 0 || blown < GUST_WARN_S) {
+        return 0;
+    }
+    return sinf((blown - GUST_WARN_S) / (g->gust_len_s - GUST_WARN_S) * PI_F);  // builds up and dies down
 }
 
 float nectar_scale(const flower_t *f)
@@ -234,12 +261,112 @@ void nectar_start(nectar_t *g, uint32_t seed)
     g->energy = NECTAR_FULL * 0.8f;
     g->sipping = -1;
     g->until_bee_s = BEES_AFTER_S;
+    g->until_gust_s = GUSTS_AFTER_S;
+    g->rival = (rival_t){ .state = RIVAL_AWAY, .x = RIVAL_AWAY_X, .y = 40, .flower = -1, .wait_s = RIVAL_AFTER_S };
     g->y = g->target = (NECTAR_TOP + NECTAR_BOTTOM) / 2;
 }
 
 void nectar_move(nectar_t *g, int clicks)
 {
-    g->target = clampf(g->target + clicks * MOVE, NECTAR_TOP, NECTAR_BOTTOM);
+    nectar_drag(g, clicks * MOVE);
+}
+
+void nectar_drag(nectar_t *g, float px)
+{
+    g->target = clampf(g->target + px, NECTAR_TOP, NECTAR_BOTTOM);
+}
+
+static int blow(nectar_t *g, float dt)
+{
+    int events = 0;
+    if (g->gust_s > 0) {
+        float push = (GUST_PUSH + GUST_MORE * hard(g)) * nectar_gust(g) * (g->sipping >= 0 ? GUST_SIPPING : 1);
+        nectar_drag(g, g->gust_dir * push * dt);
+        g->gust_s -= dt;
+        if (g->gust_s <= 0) {
+            g->until_gust_s = 11 - 5 * hard(g) + 5 * rnd(g);
+        }
+    } else {
+        g->until_gust_s -= dt;
+        if (g->until_gust_s <= 0) {
+            g->gust_s = g->gust_len_s = GUST_WARN_S + 1.6f + 1.0f * rnd(g);
+            g->gust_dir = rnd(g) < 0.5f ? -1 : 1;
+            events |= NECTAR_GUST;
+        }
+    }
+    return events;
+}
+
+// Flies towards a place. Returns true when it is there.
+static bool fly_to(rival_t *r, float x, float y, float dt)
+{
+    float dx = x - r->x, dy = y - r->y, d = sqrtf(dx * dx + dy * dy), step = RIVAL_SPEED * dt;
+    if (d <= step) {
+        r->x = x;
+        r->y = y;
+        return true;
+    }
+    r->x += dx / d * step;
+    r->y += dy / d * step;
+    return false;
+}
+
+static int move_rival(nectar_t *g, float dt)
+{
+    rival_t *r = &g->rival;
+    int events = 0;
+    if (r->state == RIVAL_AWAY) {
+        r->wait_s -= dt;
+        if (r->wait_s > 0) {
+            return 0;
+        }
+        r->flower = -1;
+        for (int i = 0; i < NECTAR_FLOWERS; i++) {  // the fullest one ahead
+            const flower_t *f = &g->flowers[i];
+            if (f->used && f->x > RIVAL_FROM_X && f->x < NECTAR_W - 30 && f->nectar > 0 && f->open_s > 3 &&
+                (r->flower < 0 || energy_in(f) > energy_in(&g->flowers[r->flower]))) {
+                r->flower = i;
+            }
+        }
+        if (r->flower < 0) {
+            r->wait_s = 0.3f;
+            return 0;
+        }
+        r->state = RIVAL_COMING;
+        r->x = RIVAL_AWAY_X;
+        r->y = 30;
+        return NECTAR_RIVAL;
+    }
+    if (r->state == RIVAL_LEAVING) {
+        if (fly_to(r, RIVAL_AWAY_X, 30, dt)) {
+            r->state = RIVAL_AWAY;
+            r->wait_s = 13 - 5 * hard(g) + 5 * rnd(g);
+        }
+        return 0;
+    }
+    flower_t *f = &g->flowers[r->flower];
+    float dx = f->x - NECTAR_BEAK_X, dy = f->y - g->y;
+    if (!f->used || f->nectar <= 0 || f->open_s <= 0) {
+        r->state = RIVAL_LEAVING;
+    } else if (dx < REACH_AHEAD || (dx * dx + dy * dy < RIVAL_SHY * RIVAL_SHY)) {
+        r->state = RIVAL_LEAVING;
+        if (g->sipping == r->flower || dx * dx + dy * dy < RIVAL_SHY * RIVAL_SHY) {
+            g->score += NECTAR_SHOO_POINTS;
+            events |= NECTAR_SHOOED;
+        }
+    } else if (fly_to(r, f->x + 4, f->y, dt)) {
+        r->state = RIVAL_SIPPING;
+        float amount = fminf(RIVAL_SIP * dt / (sizes[f->size].sip_s * kinds[f->kind].sip_s), f->nectar);
+        f->nectar -= amount;
+        f->stolen += amount;
+        if (f->nectar <= 0.0001f) {
+            f->nectar = 0;
+            f->open_s = fminf(f->open_s, CLOSE_S / 2);
+            r->state = RIVAL_LEAVING;
+            events |= NECTAR_STOLEN;
+        }
+    }
+    return events;
 }
 
 // Finds the flower the beak is in, and whether one is nearly in reach.
@@ -268,6 +395,7 @@ int nectar_step(nectar_t *g, float dt)
     }
     int events = 0;
     g->time_s += dt;
+    events |= blow(g, dt);
     float full = g->energy / NECTAR_FULL;  // 0 to 1
     g->y += (g->target - g->y) * fminf((RATE_FROM + (RATE_TO - RATE_FROM) * full) * dt, 1);
 
@@ -292,7 +420,8 @@ int nectar_step(nectar_t *g, float dt)
             f->nectar = 0;
             f->open_s = fminf(f->open_s, CLOSE_S / 2);  // it closes now
             g->chain++;
-            int points = (int)(sizes[f->size].points * kinds[f->kind].points + 0.5f);
+            int points = (int)(sizes[f->size].points * kinds[f->kind].points * (1 - f->stolen) + 0.5f);
+            points = points > 0 ? points : 1;
             g->last_points = points * (g->chain < NECTAR_CHAIN ? g->chain : NECTAR_CHAIN);
             g->score += g->last_points;
             g->sipping = -1;
@@ -306,7 +435,7 @@ int nectar_step(nectar_t *g, float dt)
             continue;
         }
         f->x -= moved;
-        f->phase += f->turn * dt;
+        f->phase += f->turn * (1 + (GUST_SWAY - 1) * nectar_gust(g)) * dt;
         f->y = f->base_y + f->sway * sinf(f->phase);
         bool was_open = f->open_s > 0;
         f->open_s = fmaxf(f->open_s - dt, 0);
@@ -324,6 +453,7 @@ int nectar_step(nectar_t *g, float dt)
         add_next(g);
     }
     events |= move_blocks(g, moved, dt);
+    events |= move_rival(g, dt);
 
     g->energy -= (DRAIN_FROM + DRAIN_MORE * g->time_s) * (TIRED_DRAIN + (FULL_DRAIN - TIRED_DRAIN) * full) * dt;
     if (g->energy <= 0) {

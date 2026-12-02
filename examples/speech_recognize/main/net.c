@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include <sys/lock.h>
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
@@ -14,6 +15,44 @@ static const char *TAG = "net";
 
 static volatile bool connected;
 static char ip[16];
+
+static _lock_t radio_lock;  // for the next three, and changing the radio to match
+static bool started;
+static bool shared;         // with Bluetooth
+static int awake;           // how many things need it awake
+
+static void update_radio(void)
+{
+    if (started) {
+        esp_wifi_set_ps(awake > 0 && !shared ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
+    }
+}
+
+void net_wake(void)
+{
+    _lock_acquire(&radio_lock);
+    if (++awake == 1) {
+        update_radio();
+    }
+    _lock_release(&radio_lock);
+}
+
+void net_rest(void)
+{
+    _lock_acquire(&radio_lock);
+    if (--awake == 0) {
+        update_radio();
+    }
+    _lock_release(&radio_lock);
+}
+
+void net_share_radio(bool on)
+{
+    _lock_acquire(&radio_lock);
+    shared = on;
+    update_radio();
+    _lock_release(&radio_lock);
+}
 
 bool net_configured(void)
 {
@@ -88,10 +127,12 @@ void net_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));  // credentials stay in the firmware, not NVS
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-    // Wi-Fi power saving sleeps the radio between beacons, which made sending
-    // a few seconds of voice take five seconds. The Watcher is mostly on USB,
-    // so keep the radio awake.
-    esp_wifi_set_ps(WIFI_PS_NONE);
+    // Sleeping made sending a few seconds of voice take five seconds, so voice,
+    // the radio and big uploads call net_wake().
+    _lock_acquire(&radio_lock);
+    started = true;
+    update_radio();
+    _lock_release(&radio_lock);
     ESP_LOGI(TAG, "Joining Wi-Fi network \"%s\"", CONFIG_WATCHER_WIFI_SSID);
 
     // Real time from the network, so messages keep their age across restarts.

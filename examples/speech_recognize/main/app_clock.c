@@ -41,7 +41,7 @@ static int edit_minutes;       // the alarm being set, minutes after midnight
 static bool edit_on;
 static int edit_seconds;       // the timer being set
 static int64_t last_input_us;
-static lv_obj_t *big, *seconds, *watch, *top, *below, *hint;
+static lv_obj_t *big, *seconds, *watch, *top, *below, *hint, *exit_hint;
 static lv_timer_t *timer;
 
 /* ---------- stopwatch ---------- */
@@ -161,10 +161,12 @@ static void draw_edit(void)
 static void draw(void)
 {
     if (page == PAGE_ALARM && edit != EDIT_NONE) {
+        set_label(exit_hint, "", RED_DIM);
         draw_edit();
         return;
     }
     bool hints = esp_timer_get_time() - last_input_us < HINT_US;
+    set_label(exit_hint, hints ? EXIT_HINT : "", page == PAGE_ALARM ? RED_DIM : COLOR_DIM);
 
     if (page == PAGE_TIMER) {
         draw_timer(hints);
@@ -246,6 +248,8 @@ static void enter(lv_obj_t *scr)
     top = text(scr, -125);
     below = text(scr, 72);
     hint = text(scr, 130);
+    exit_hint = text(scr, 158);
+    lv_obj_set_style_text_font(exit_hint, LV_FONT_DEFAULT, 0);
     open = true;
     clock_apply_brightness();
     draw();

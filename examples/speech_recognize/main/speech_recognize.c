@@ -39,6 +39,8 @@
 #include "messages.h"
 #include "msg_store.h"
 #include "net.h"
+#include "bt_scan.h"
+#include "esp_wifi.h"
 
 static const char *TAG = "main";
 
@@ -68,6 +70,10 @@ static const char *TAG = "main";
 // 6 times scrolling in Messages, and checks that click and leaving stop audio.
 // 5 tests long voice messages, the clock, a real alarm, the stopwatch and Draw.
 // 4 opens Messages and clicks the newest one (to play saved audio).
+// 15 starts Bluetooth in the background twice, and logs how many devices it hears.
+// 16 does the same as 15, then times sending 5 seconds of silence to a test server on the listening
+// computer (http://<computer>:8799/upload) and getting its answer, with Wi-Fi
+// awake for it and asleep. It uses no input, screen or microphone.
 // 3 plays each radio station for 10 seconds.
 // 2 runs only the hold to talk test: once on Wi-Fi it opens Messages and holds
 // the knob for 6 seconds, so something can be said to the Watcher meanwhile.
@@ -129,7 +135,7 @@ static void self_test(void)
     app_manager_inject(INPUT_CLICK);
     wait_ms(1500);
     ESP_LOGI(TAG, "Self test: settings, scroll through the rows");
-    app_manager_open(11);
+    app_manager_open(12);
     for (int i = 0; i < 6; i++) {
         wait_ms(300);
         app_manager_inject(INPUT_ROTATE_RIGHT);
@@ -151,6 +157,22 @@ static void self_test(void)
 }
 
 static void press(input_event_t ev, int times, int then_ms);
+
+// The games' menus only take a click that also began while they were open.
+static void menu_click(int then_ms)
+{
+    wait_ms(500);
+    app_manager_inject(INPUT_PRESS_DOWN);
+    app_manager_inject(INPUT_PRESS_UP);
+    press(INPUT_CLICK, 1, then_ms);
+}
+
+static void menu_exit(int then_ms)
+{
+    wait_ms(500);
+    press(INPUT_ROTATE_RIGHT, 1, 0);
+    menu_click(then_ms);
+}
 
 #define SNAP_MAX (460 * 460 * 2)
 static uint8_t *snap_px;
@@ -371,15 +393,16 @@ static void screens_test(void)
     app_manager_open(8);
     wait_ms(800);
     snapshot("games");
-    press(INPUT_CLICK, 1, 6500);
+    press(INPUT_CLICK, 1, 500);       // the start screen
+    menu_click(6500);
     press(INPUT_ROTATE_RIGHT, 2, 300);
     press(INPUT_CLICK, 1, 300);
     snapshot("drive-paused");
-    press(INPUT_CLICK, 1, 2500);
+    menu_click(2500);
     snapshot("drive");
     wait_ms(50000);  // long enough to run out of cars
     snapshot("drive-over");
-    press(INPUT_LONG_PRESS, 1, 800);
+    menu_exit(800);
     snapshot("games-after");
     settings_set_drive_best(best_was);
     settings_save();
@@ -1047,7 +1070,8 @@ static uint8_t *fetch(const char *url, size_t *len)
             *len += n;
         }
     }
-    voice_post_end(c);
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
     return buf;
 }
 
@@ -1155,7 +1179,8 @@ static void sheepdog_test(void)
     herd_t *h = game_sheepdog_state();
     press(INPUT_ROTATE_RIGHT, 1, 500);
     snapshot("list-sheepdog");
-    press(INPUT_CLICK, 1, 2000);
+    press(INPUT_CLICK, 1, 500);       // the start screen
+    menu_click(2000);
     snapshot("sheep-day1");
     float dog = h->dog;
     for (int i = 0; i < 12; i++) {
@@ -1182,7 +1207,7 @@ static void sheepdog_test(void)
     float left = h->left_s;
     wait_ms(1000);
     ESP_LOGI(TAG, "Games test: paused %d (1 expected)", left == h->left_s);
-    press(INPUT_CLICK, 1, 500);
+    menu_click(500);
 
     lvgl_port_lock(0);
     h->left_s = h->day_s * 0.22f;  // evening, with two sheep put inside the pen
@@ -1199,7 +1224,7 @@ static void sheepdog_test(void)
     lvgl_port_unlock();
     wait_ms(1500);
     snapshot("sheep-all-home");
-    press(INPUT_CLICK, 1, 1000);
+    menu_click(1000);
     ESP_LOGI(TAG, "Games test: day %d with %d sheep (2 and 6 expected)", h->day, h->count);
     for (int dir = 1; dir >= -1; dir -= 2) {  // all the way round each way, checking which way the dog looks
         int wrong = 0;
@@ -1247,7 +1272,7 @@ static void sheepdog_test(void)
     lvgl_port_unlock();
     wait_ms(2500);
     snapshot("sheep-sunset");
-    press(INPUT_LONG_PRESS, 1, 800);
+    menu_exit(800);
 }
 
 // Plays from the list, with Sheepdog selected. Follows the flowers with the
@@ -1257,7 +1282,8 @@ static void hummingbird_test(void)
     nectar_t *g = game_hummingbird_state();
     press(INPUT_ROTATE_RIGHT, 1, 500);
     snapshot("list-hummingbird");
-    press(INPUT_CLICK, 1, 1000);
+    press(INPUT_CLICK, 1, 500);       // the start screen
+    menu_click(1000);
     bool sipping = false;
     int emptied = 0, chain = 0;
     for (int i = 0; i < 450 && g->energy > 0; i++) {  // about 45 s
@@ -1298,7 +1324,7 @@ static void hummingbird_test(void)
     wait_ms(500);
     ESP_LOGI(TAG, "Games test: paused %d (1 expected)", time_was == g->time_s);
     snapshot("bird-paused");
-    press(INPUT_CLICK, 1, 500);
+    menu_click(500);
     static const char *const looks[] = { "bird-morning", "bird-afternoon", "bird-sunset", "bird-night" };
     for (int look = 0; look < 4; look++) {
         lvgl_port_lock(0);
@@ -1340,7 +1366,7 @@ static void hummingbird_test(void)
     lvgl_port_unlock();
     wait_ms(4000);
     snapshot("bird-nap");
-    press(INPUT_LONG_PRESS, 1, 800);
+    menu_exit(800);
 }
 
 static void games_test(void)
@@ -1351,13 +1377,16 @@ static void games_test(void)
     app_manager_open(8);
     wait_ms(500);
     snapshot("list-drive");
-    press(INPUT_CLICK, 1, 8000);
+    press(INPUT_CLICK, 1, 500);       // the start screen
+    snapshot("start-drive");
+    menu_click(8000);
     press(INPUT_CLICK, 1, 500);       // pause, as taking pictures would compete with the game
     snapshot("drive-gauge");
-    press(INPUT_LONG_PRESS, 1, 500);  // back to the list
+    menu_exit(500);                   // back to the list
     press(INPUT_ROTATE_RIGHT, 1, 500);
     snapshot("list-pairs");
-    press(INPUT_CLICK, 1, 500);
+    press(INPUT_CLICK, 1, 500);       // the start screen
+    menu_click(500);
     snapshot("pairs-start");
 
     const pairs_t *p = game_pairs_state();
@@ -1387,9 +1416,10 @@ static void games_test(void)
     ESP_LOGI(TAG, "Games test: %d pairs left after %d tries (0 and 9 expected)", p->pairs_left, p->tries);
     wait_ms(2500);
     snapshot("pairs-result");
-    press(INPUT_CLICK, 1, 500);
+    menu_click(500);
     ESP_LOGI(TAG, "Games test: new game, %d pairs left, %d tries (8 and 0 expected)", p->pairs_left, p->tries);
-    press(INPUT_LONG_PRESS, 1, 500);
+    press(INPUT_LONG_PRESS, 1, 500);  // pause
+    menu_exit(500);
     sheepdog_test();
     hummingbird_test();
     settings_set_nectar_best(nectar_was);
@@ -1765,6 +1795,98 @@ static void log_memory(const char *when)
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 
+// Listens in the background, without touching the screen. Logs only how many
+// devices it heard and how strong, never their names or addresses.
+static void bt_report(const char *when)
+{
+    static bt_list_t *copy;
+    if (copy == NULL && (copy = heap_caps_malloc(sizeof(*copy), MALLOC_CAP_SPIRAM)) == NULL) {
+        return;
+    }
+    bt_scan_copy(copy, NULL);
+    static int order[BT_MAX];
+    int n = bt_list_sorted(copy, order), named = 0, known = 0;
+    for (int i = 0; i < n; i++) {
+        named += copy->devices[order[i]].name[0] != 0;
+        known += copy->devices[order[i]].kind[0] != 0;
+    }
+    ESP_LOGI(TAG, "Bluetooth test, %s: %d devices (%d named, %d makers known), strongest %d dBm, weakest %d dBm, Wi-Fi %s",
+             when, n, named, known, n ? (int)copy->devices[order[0]].level : 0, n ? (int)copy->devices[order[n - 1]].level : 0,
+             net_connected() ? "connected" : "not connected");
+}
+
+static void bluetooth_test(void)
+{
+    for (int i = 0; i < 40 && net_configured() && !net_connected(); i++) {
+        wait_ms(500);
+    }
+    log_memory("before Bluetooth");
+    for (int round = 1; round <= 2; round++) {
+        int64_t t0 = esp_timer_get_time();
+        bool ok = bt_scan_start();
+        ESP_LOGI(TAG, "Bluetooth test: round %d started %d in %d ms", round, ok, (int)((esp_timer_get_time() - t0) / 1000));
+        log_memory("with Bluetooth on");
+        wait_ms(3000);
+        bt_report("after 3 s");
+        wait_ms(round == 1 ? 9000 : 3000);
+        bt_report(round == 1 ? "after 12 s" : "after 6 s");
+        t0 = esp_timer_get_time();
+        bt_scan_stop();
+        ESP_LOGI(TAG, "Bluetooth test: stopped in %d ms", (int)((esp_timer_get_time() - t0) / 1000));
+        log_memory("with Bluetooth off");
+        wait_ms(3000);
+        ESP_LOGI(TAG, "Bluetooth test: Wi-Fi %s 3 s after stopping", net_connected() ? "connected" : "not connected");
+    }
+}
+
+static const char *wifi_mode(void)
+{
+    wifi_ps_type_t ps = WIFI_PS_MAX_MODEM;
+    esp_wifi_get_ps(&ps);
+    return ps == WIFI_PS_NONE ? "awake" : ps == WIFI_PS_MIN_MODEM ? "asleep" : "unknown";
+}
+
+static void wifi_test(void)
+{
+    const size_t clip_len = 5 * 32000, read_len = 8192;
+    uint8_t *clip = heap_caps_calloc(1, clip_len, MALLOC_CAP_SPIRAM);  // silence
+    char *buf = heap_caps_malloc(read_len, MALLOC_CAP_SPIRAM);
+    char host[170], url[200];
+    for (int i = 0; i < 120 && (!net_connected() || settings_listener_age() < 0); i++) {
+        wait_ms(500);
+    }
+    strlcpy(host, settings_listener(), sizeof(host));
+    char *colon = strrchr(host, ':');
+    if (clip == NULL || buf == NULL || colon == NULL || colon - host < 6) {
+        ESP_LOGE(TAG, "Wi-Fi test: no listener, or no memory");
+        return;
+    }
+    *colon = '\0';
+    snprintf(url, sizeof(url), "%s:8799/upload", host);
+    ESP_LOGI(TAG, "Wi-Fi test: Wi-Fi is %s before", wifi_mode());
+    for (int i = 0; i < 8; i++) {
+        bool asleep = i % 2;
+        wait_ms(1500);
+        net_share_radio(asleep);  // as Bluetooth does, to keep it asleep
+        int64_t t0 = esp_timer_get_time();
+        int status = 0, n, got = 0;
+        esp_http_client_handle_t c = voice_post(url, clip, clip_len, &status);
+        int64_t t1 = esp_timer_get_time();
+        const char *during = wifi_mode();
+        while (c && (n = esp_http_client_read(c, buf, read_len)) > 0) {
+            got += n;
+        }
+        int64_t t2 = esp_timer_get_time();
+        voice_post_end(c);
+        net_share_radio(false);
+        ESP_LOGI(TAG, "Wi-Fi test: %s, sent %d bytes in %d ms (answer %d), got %d bytes in %d ms, %s after", during,
+                 (int)clip_len, (int)((t1 - t0) / 1000), status, got, (int)((t2 - t1) / 1000), wifi_mode());
+    }
+    heap_caps_free(clip);
+    heap_caps_free(buf);
+    ESP_LOGI(TAG, "Wi-Fi test: finished, Wi-Fi %s", net_connected() ? "connected" : "not connected");
+}
+
 static esp_afe_sr_iface_t *afe_handle = NULL;
 static esp_afe_sr_data_t *afe_data = NULL;
 static volatile int task_flag = 0;
@@ -1910,7 +2032,8 @@ void app_main(void)
     camera_init();  // only once the messages are loaded, see start_chip()
 
     static const app_t *const apps[] = { &app_messages, &app_recorder, &app_camera, &app_photos, &app_sounds, &app_radio, &app_clock,
-                                          &app_draw, &app_games, &app_translate, &app_books, &app_settings };
+                                          &app_draw, &app_games, &app_translate, &app_books, &app_bluetooth,
+                                          &app_settings };
     app_manager_start(apps, sizeof(apps) / sizeof(apps[0]));
 
     net_start();  // Wi-Fi and the API, if 'make wifi' has been run
@@ -1944,6 +2067,11 @@ void app_main(void)
         draw_test();
     } else if (SELF_TEST == 4) {
         saved_messages_test();
+    } else if (SELF_TEST == 15) {
+        bluetooth_test();
+    } else if (SELF_TEST == 16) {
+        bluetooth_test();
+        wifi_test();
     }
 
     (void)wakeup_init;  // see the note at the top of this file

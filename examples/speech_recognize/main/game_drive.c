@@ -1,8 +1,10 @@
 // Night Drive: a side scrolling road at night. Turn the knob to steer up and
 // down, and stay clear of everything else. You have three cars. Passing
-// something closely is worth a bonus. The dots round the bottom edge and the
+// something closely is worth a bonus, and so are coins. Oil slows the
+// car down, and it cannot be steered until it is off it. The dots round the bottom edge and the
 // number above them show the speed. Click to pause. The rules are in drive.c.
 
+#include <math.h>
 #include <stdio.h>
 #include "esp_log.h"
 #include "esp_random.h"
@@ -17,7 +19,10 @@
 static const char *TAG = "drive";
 
 #define MAX_STEP_S    (0.06f)   // a slow frame slows the game down instead of jumping
-#define CLOSE_SHOW_US (800000)
+#define BONUS_SHOW_US (800000)
+#define UFO_EVERY     (900)     // steps of the city, of which it is in the sky for about 230
+#define UFO_FIRST     (400)
+#define DRAG          (1.2f)      // the car moves this much further than the finger
 #define SKYLINE_Y     (DRIVE_ROAD_TOP - 8)
 #define BUILDING_W    (46)
 
@@ -45,11 +50,11 @@ typedef enum { PLAYING, PAUSED, OVER } state_t;
 
 static drive_t d;
 static state_t state;
-static lv_obj_t *field, *score, *panel, *bonus, *mph;
+static lv_obj_t *field, *score, *bonus, *mph;
 static int mph_shown, city_shown;
 static lv_timer_t *timer;
 static int score_shown;
-static int64_t last_us, close_us;
+static int64_t last_us, bonus_us;
 
 static int frames;             // drawn since the game started or was resumed, for the log
 static int64_t frames_from_us, longest_us;
@@ -81,6 +86,36 @@ static void draw_car(lv_draw_ctx_t *ctx, int x, int y, int w, int h, lv_color_t 
     }
 }
 
+// Dark, with rings of the colors that oil has on a wet road.
+static void draw_oil(lv_draw_ctx_t *ctx, int x, int top, int w, int h)
+{
+    static const struct {
+        int8_t x, y, w, h;  // out of 86 by 40
+        uint32_t color;
+    } parts[] = {
+        { 0, 12, 60, 22, 0x07080C }, { 10, 2, 50, 26, 0x07080C }, { 34, 8, 52, 24, 0x07080C },
+        { 22, 18, 44, 22, 0x07080C }, { 72, 32, 9, 6, 0x07080C }, { 1, 4, 7, 5, 0x07080C },
+        { 14, 8, 50, 22, 0x4A3370 }, { 18, 11, 42, 17, 0x2B5C63 }, { 23, 13, 33, 13, 0x6E5A2E },
+        { 27, 15, 26, 9, 0x6B2F55 }, { 31, 17, 18, 5, 0x07080C }, { 62, 15, 16, 8, 0x3A2B5C },
+        { 65, 17, 9, 4, 0x2B5C63 }, { 20, 7, 14, 3, 0x9AA0B8 },
+    };
+    for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
+        game_box(ctx, x + parts[i].x * w / 86, top + parts[i].y * h / 40, parts[i].w * w / 86, parts[i].h * h / 40,
+                 LV_RADIUS_CIRCLE, lv_color_hex(parts[i].color));
+    }
+}
+
+static void draw_coin(lv_draw_ctx_t *ctx, int x, int y, int r)
+{
+    static const uint8_t widths[8] = { 100, 92, 70, 40, 16, 40, 70, 92 };  // it spins
+    int half = LV_MAX(r * widths[(int)(d.dist / 14) % 8] / 100, 3);
+    game_box(ctx, x - half, y - r, 2 * half, 2 * r, LV_RADIUS_CIRCLE, lv_color_hex(0xC98A00));
+    if (half > 6) {
+        game_box(ctx, x - half + 2, y - r + 2, 2 * half - 4, 2 * r - 4, LV_RADIUS_CIRCLE, lv_color_hex(0xFFD54F));
+        game_box(ctx, x - half / 4, y - r / 2, LV_MAX(half / 2, 2), r, 1, lv_color_hex(0xC98A00));
+    }
+}
+
 static void draw_thing(lv_draw_ctx_t *ctx, const drive_thing_t *t)
 {
     int x = (int)t->x, y = (int)t->y, top = y - t->h / 2;
@@ -100,9 +135,13 @@ static void draw_thing(lv_draw_ctx_t *ctx, const drive_thing_t *t)
             game_box(ctx, x, top + i * t->h / 4, t->w, t->h / 4, 0, i % 2 ? lv_color_white() : COLOR_RED);
         }
         break;
-    default:  // a hole
-        game_box(ctx, x, top, t->w, t->h, t->h / 2, lv_color_hex(0x4A4F5C));
-        game_box(ctx, x + 3, top + 3, t->w - 6, t->h - 6, t->h / 2 - 3, lv_color_black());
+    case THING_OIL:
+        draw_oil(ctx, x, top, t->w, t->h);
+        break;
+    case THING_COIN:
+        draw_coin(ctx, x + t->w / 2, y, t->w / 2);
+        break;
+    default:
         break;
     }
 }
@@ -130,6 +169,17 @@ static void draw_scenery(lv_draw_ctx_t *ctx, int dist)
             if (r >> (16 + k) & 1) {
                 game_box(ctx, x + 6 + k % 2 * 16, SKYLINE_Y - h + 6 + k / 2 * 10, 4, 4, 0, WINDOW);
             }
+        }
+    }
+
+    // Now and then a flying saucer goes over the city, as smoothly as the city moves.
+    int step = dist / 20, ufo = (step + UFO_EVERY - UFO_FIRST) % UFO_EVERY * 2 - 44;
+    if (step >= UFO_FIRST && ufo < DRIVE_W) {
+        int uy = 80 + (int)(sinf(step * 0.12f) * 5);
+        game_box(ctx, ufo + 12, uy - 9, 20, 16, 8, lv_color_hex(0x8FE3D0));
+        game_box(ctx, ufo, uy, 44, 12, 6, lv_color_hex(0x8E95A8));
+        for (int i = 0; i < 4; i++) {
+            game_box(ctx, ufo + 6 + i * 9, uy + 4, 4, 4, 0, lv_color_hex((step / 3 + i) % 2 ? 0xFF5252 : 0xFFEB3B));
         }
     }
 
@@ -167,14 +217,17 @@ static void draw_cb(lv_event_t *e)
         frames++;  // only one strip has the top of the road
     }
     draw_scenery(ctx, (int)d.dist);
-    for (int i = 0; i < DRIVE_THINGS; i++) {
-        if (d.things[i].used) {
-            draw_thing(ctx, &d.things[i]);
+    for (int over = 0; over < 2; over++) {  // oil is under everything else
+        for (int i = 0; i < DRIVE_THINGS; i++) {
+            if (d.things[i].used && over == (d.things[i].kind != THING_OIL)) {
+                draw_thing(ctx, &d.things[i]);
+            }
         }
     }
     // Blinks while it cannot crash.
     if (d.safe_s <= 0 || (int)(d.safe_s * 8) % 2 == 0) {
-        draw_car(ctx, DRIVE_CAR_X, (int)d.y, DRIVE_CAR_W, DRIVE_CAR_H, PLAYER, false);
+        int wobble = d.slipping ? (int)(sinf(d.dist / 9) * 3) : 0;
+        draw_car(ctx, DRIVE_CAR_X, (int)d.y + wobble, DRIVE_CAR_W, DRIVE_CAR_H, PLAYER, false);
     }
     for (int i = 0; i < d.lives; i++) {
         game_box(ctx, DRIVE_W / 2 - 40 + i * 30, 374, 20, 10, 4, PLAYER);
@@ -194,42 +247,29 @@ static void log_rate(void)
     }
 }
 
-static void show_panel(const char *text)
-{
-    lv_label_set_text(panel, text);
-    if (text[0]) {
-        lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
 static void set_state(state_t s)
 {
     if (state == PLAYING) {
         log_rate();
     }
     state = s;
-    close_us = 0;
+    bonus_us = 0;
     lv_obj_add_flag(bonus, LV_OBJ_FLAG_HIDDEN);
     if (s == PLAYING) {
-        show_panel("");
         last_us = frames_from_us = esp_timer_get_time();
         frames = 0;
         longest_us = 0;
     } else if (s == PAUSED) {
-        show_panel("Paused\n\nClick to go on\nHold for the list");
+        game_menu("Play", "Paused");
     } else {
         int points = drive_score(&d);
         bool record = points > settings_drive_best();
-        char text[96];
         if (record) {
             settings_set_drive_best(points);
             settings_save();
         }
-        snprintf(text, sizeof(text), "%s\n%d\nBest %d\n\nClick to play again\nHold for the list",
-                 record ? "New best!" : "Game over", points, settings_drive_best());
-        show_panel(text);
+        game_menu("Play again", "%s\n%d\nBest %d", record ? "New best!" : "Game over", points,
+                  settings_drive_best());
         ESP_LOGI(TAG, "Game over with %d points, best %d", points, settings_drive_best());
     }
 }
@@ -239,6 +279,29 @@ static void new_game(void)
     drive_start(&d, esp_random());
     score_shown = mph_shown = city_shown = -1;
     set_state(PLAYING);
+}
+
+static void go_on(void)
+{
+    if (state == PAUSED) {
+        set_state(PLAYING);
+    } else if (state == OVER) {
+        new_game();
+    }
+}
+
+static void drag(int dy)
+{
+    if (state == PLAYING) {
+        drive_drag(&d, dy * DRAG);
+    }
+}
+
+static void show_bonus(const char *what, int points)
+{
+    bonus_us = esp_timer_get_time();
+    lv_label_set_text_fmt(bonus, "%s +%d", what, points);
+    lv_obj_clear_flag(bonus, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void frame_cb(lv_timer_t *t)
@@ -257,13 +320,17 @@ static void frame_cb(lv_timer_t *t)
     int events = drive_step(&d, dt);
 
     if (events & DRIVE_CRASHED) {
-        sounds_play_named("Crash");
+        sounds_play_now("Crash");
+    } else if (events & DRIVE_SLIPPED) {
+        sounds_play_named("Slip");
     }
-    if (events & DRIVE_CLOSE) {
-        close_us = now;
-        lv_obj_clear_flag(bonus, LV_OBJ_FLAG_HIDDEN);
-    } else if (close_us && now - close_us > CLOSE_SHOW_US) {
-        close_us = 0;
+    if (events & DRIVE_COIN) {
+        show_bonus("Coin!", DRIVE_COIN_BONUS);
+        sounds_play_named("Coin");
+    } else if (events & DRIVE_CLOSE) {
+        show_bonus("Close!", DRIVE_CLOSE_BONUS);
+    } else if (bonus_us && now - bonus_us > BONUS_SHOW_US) {
+        bonus_us = 0;
         lv_obj_add_flag(bonus, LV_OBJ_FLAG_HIDDEN);
     }
     int points = drive_score(&d);
@@ -294,7 +361,8 @@ static void start(lv_obj_t *parent)
     field = lv_obj_create(parent);
     lv_obj_remove_style_all(field);
     lv_obj_set_size(field, DRV_LCD_H_RES, DRV_LCD_V_RES);
-    lv_obj_clear_flag(field, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(field, LV_OBJ_FLAG_SCROLLABLE);
+    game_touch(field, drag);
     lv_obj_add_event_cb(field, draw_cb, LV_EVENT_DRAW_MAIN, NULL);
     lv_obj_add_event_cb(field, draw_cb, LV_EVENT_COVER_CHECK, NULL);
 
@@ -305,14 +373,11 @@ static void start(lv_obj_t *parent)
     bonus = lv_label_create(parent);
     lv_obj_set_style_text_font(bonus, FONT_BODY, 0);
     lv_obj_set_style_text_color(bonus, WINDOW, 0);
-    lv_label_set_text_fmt(bonus, "Close! +%d", DRIVE_CLOSE_BONUS);
     lv_obj_align(bonus, LV_ALIGN_TOP_MID, 0, 56);
 
     mph = lv_label_create(parent);
     lv_obj_set_style_text_font(mph, FONT_BODY, 0);
     lv_obj_align(mph, LV_ALIGN_TOP_MID, 0, 344);
-
-    panel = game_panel(parent);
 
     new_game();
     timer = lv_timer_create(frame_cb, GAME_FRAME_MS, NULL);
@@ -326,22 +391,13 @@ static void stop(void)
     lv_timer_del(timer);
 }
 
-static bool on_input(input_event_t ev)
+static void on_input(input_event_t ev)
 {
-    if (state == PLAYING) {
-        if (ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) {
-            drive_steer(&d, ev == INPUT_ROTATE_RIGHT ? 1 : -1);
-        } else if (ev == INPUT_CLICK) {
-            set_state(PAUSED);
-        }
-    } else if (ev == INPUT_LONG_PRESS) {
-        return false;
-    } else if (ev == INPUT_CLICK && state == PAUSED) {
-        set_state(PLAYING);
+    if (ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) {
+        drive_steer(&d, ev == INPUT_ROTATE_RIGHT ? 1 : -1);
     } else if (ev == INPUT_CLICK) {
-        new_game();
+        set_state(PAUSED);
     }
-    return true;
 }
 
 static void best(char *buf, size_t n)
@@ -354,10 +410,12 @@ static void best(char *buf, size_t n)
 const game_t game_drive = {
     .name = "Night Drive",
     .about = "Steer clear of everything",
+    .how = "Turn to steer up and down,\nor drag anywhere.\nGrab coins. Oil is slippery.\nPassing close scores extra.\nClick to pause.",
     .icon = ICON_CAR,
     .color = 0x00E5FF,
     .best = best,
     .start = start,
     .stop = stop,
     .on_input = on_input,
+    .go_on = go_on,
 };

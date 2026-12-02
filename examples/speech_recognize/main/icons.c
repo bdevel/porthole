@@ -282,6 +282,56 @@ void icon_draw(lv_draw_ctx_t *ctx, const lv_area_t *area, icon_t icon, lv_color_
         }
         break;
     }
+    case ICON_GEM: {
+        lv_coord_t top = cy - u * 58 / 100, mid = cy - u * 14 / 100, low = cy + u * 72 / 100;
+        lv_point_t gem[5] = {
+            { cx - u * 50 / 100, top }, { cx + u * 50 / 100, top }, { cx + u * 86 / 100, mid }, { cx, low },
+            { cx - u * 86 / 100, mid },
+        };
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.bg_color = c;
+        d.bg_opa = LV_OPA_COVER;
+        lv_draw_polygon(ctx, &d, gem, 5);
+        lv_draw_line_dsc_t line;
+        lv_draw_line_dsc_init(&line);
+        line.color = lv_color_black();
+        line.width = LV_MAX(2, u * 6 / 100);
+        lv_point_t left = { cx - u * 30 / 100, mid }, right = { cx + u * 30 / 100, mid };
+        lv_point_t up = { cx, top };
+        lv_draw_line(ctx, &line, &gem[4], &gem[2]);  // where the top meets the bottom
+        lv_draw_line(ctx, &line, &gem[0], &left);
+        lv_draw_line(ctx, &line, &left, &up);
+        lv_draw_line(ctx, &line, &up, &right);
+        lv_draw_line(ctx, &line, &right, &gem[1]);
+        lv_draw_line(ctx, &line, &left, &gem[3]);
+        lv_draw_line(ctx, &line, &right, &gem[3]);
+        break;
+    }
+    case ICON_BLUETOOTH: {
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.bg_color = c;
+        d.bg_opa = LV_OPA_COVER;
+        d.radius = u * 50 / 100;
+        lv_area_t badge = { cx - u * 62 / 100, cy - u * 92 / 100, cx + u * 62 / 100, cy + u * 92 / 100 };
+        lv_draw_rect(ctx, &d, &badge);
+        lv_draw_line_dsc_t line;
+        lv_draw_line_dsc_init(&line);
+        line.color = lv_color_black();
+        line.width = LV_MAX(2, u * 11 / 100);
+        line.round_start = line.round_end = 1;
+        lv_coord_t h = u * 60 / 100, w = u * 30 / 100;
+        lv_point_t top = { cx, cy - h }, bottom = { cx, cy + h };
+        lv_point_t up_right = { cx + w, cy - h / 2 }, down_right = { cx + w, cy + h / 2 };
+        lv_point_t up_left = { cx - w, cy - h / 2 }, down_left = { cx - w, cy + h / 2 };
+        lv_draw_line(ctx, &line, &top, &bottom);
+        lv_draw_line(ctx, &line, &top, &up_right);
+        lv_draw_line(ctx, &line, &up_right, &down_left);
+        lv_draw_line(ctx, &line, &bottom, &down_right);
+        lv_draw_line(ctx, &line, &down_right, &up_left);
+        break;
+    }
     case ICON_STOP:
     default: {
         lv_coord_t s = u * 55 / 100;

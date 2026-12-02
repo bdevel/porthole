@@ -55,7 +55,8 @@ static void draw(void)
         strcat(d, i == sel ? LV_SYMBOL_BULLET " " : "- ");
     }
     lv_label_set_text(dots, d);
-    lv_label_set_text(hint, playing ? "Turn for volume, click to stop" : "Turn to choose, click to play");
+    lv_label_set_text(hint, playing ? "Turn for volume, click to stop\n" EXIT_HINT
+                                    : "Turn to choose, click to play\n" EXIT_HINT);
     icon_obj_set(icon, ICON_RADIO, playing ? ACCENT : COLOR_TEXT, 100);
 
     char b[64];
@@ -101,7 +102,7 @@ static void enter(lv_obj_t *scr)
     lv_label_set_long_mode(now, LV_LABEL_LONG_DOT);
     lv_obj_set_height(now, 2 * lv_font_get_line_height(FONT_BODY));  // two lines
     dots = centred_label(scr, NULL, COLOR_DIM, 124, 200);
-    hint = centred_label(scr, NULL, COLOR_TRACK, 152, 300);
+    hint = centred_label(scr, NULL, COLOR_DIM, 158, 300);
     draw();
     tick = lv_timer_create(tick_cb, 500, NULL);
 }

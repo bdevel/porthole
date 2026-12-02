@@ -21,6 +21,8 @@ typedef enum {
     ICON_FLOWER,   // a flower with a stem
     ICON_TRANSLATE,  // two speech bubbles
     ICON_BOOK,     // an open book
+    ICON_GEM,      // a cut gem
+    ICON_BLUETOOTH,  // the Bluetooth rune on a rounded badge
 } icon_t;
 
 // Draws icon centred in area. scale is a percentage of the area (100 = fill).

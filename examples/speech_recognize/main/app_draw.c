@@ -170,7 +170,7 @@ static void enter(lv_obj_t *scr)
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(hint, FONT_BODY, 0);
     lv_obj_set_style_text_color(hint, COLOR_DIM, 0);
-    lv_label_set_text(hint, "Touch to draw\nTurn for size, click for colour\nHold to save or clear");
+    lv_label_set_text(hint, "Touch to draw\nTurn for size, click for colour\nHold to save or clear\n" EXIT_HINT);
     lv_obj_center(hint);
     down = false;
     strokes = 0;

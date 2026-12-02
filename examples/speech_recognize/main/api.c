@@ -80,6 +80,26 @@ static bool authorized(httpd_req_t *req)
     return diff == 0;
 }
 
+#define BIG_BODY (16 * 1024)  // worth waking Wi-Fi up for
+
+static bool receive(httpd_req_t *req, char *buf)
+{
+    size_t got = 0;
+    int timeouts = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, buf + got, req->content_len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) {
+            continue;
+        }
+        if (r <= 0) {
+            ESP_LOGW(TAG, "Body stopped after %u of %u bytes (recv %d)", (unsigned)got, (unsigned)req->content_len, r);
+            return false;
+        }
+        got += r;
+    }
+    return true;
+}
+
 // Reads the whole body into PSRAM. Returns NULL (and sends the error) if it
 // is missing, too large, or the connection drops.
 static char *read_body(httpd_req_t *req, size_t max, size_t *len)
@@ -97,22 +117,20 @@ static char *read_body(httpd_req_t *req, size_t max, size_t *len)
         fail(req, "507 Insufficient Storage", "out of memory");
         return NULL;
     }
-    size_t got = 0;
-    int timeouts = 0;
-    while (got < req->content_len) {
-        int r = httpd_req_recv(req, buf + got, req->content_len - got);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) {
-            continue;
-        }
-        if (r <= 0) {
-            ESP_LOGW(TAG, "Body stopped after %u of %u bytes (recv %d)", (unsigned)got, (unsigned)req->content_len, r);
-            heap_caps_free(buf);
-            return NULL;
-        }
-        got += r;
+    bool big = req->content_len > BIG_BODY;
+    if (big) {
+        net_wake();
     }
-    buf[got] = '\0';
-    *len = got;
+    bool ok = receive(req, buf);
+    if (big) {
+        net_rest();
+    }
+    if (!ok) {
+        heap_caps_free(buf);
+        return NULL;
+    }
+    buf[req->content_len] = '\0';
+    *len = req->content_len;
     return buf;
 }
 
@@ -681,11 +699,8 @@ static esp_err_t post_listener(httpd_req_t *req)
 
 // Adds a book, or a newer version of one. It goes straight to the SD card, as
 // it can be bigger than the memory. There is no way to read books back.
-static esp_err_t post_book(httpd_req_t *req)
+static esp_err_t add_book(httpd_req_t *req)
 {
-    if (!authorized(req)) {
-        return fail(req, "401 Unauthorized", "missing or wrong token");
-    }
     char query[64] = "", id[16] = "";
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
         httpd_query_key_value(query, "id", id, sizeof(id)) != ESP_OK || !book_id_ok(id)) {
@@ -739,6 +754,17 @@ static esp_err_t post_book(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "id", id);
     return reply(req, "200 OK", o);
+}
+
+static esp_err_t post_book(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return fail(req, "401 Unauthorized", "missing or wrong token");
+    }
+    net_wake();
+    esp_err_t err = add_book(req);
+    net_rest();
+    return err;
 }
 
 /* ---------- GET /status and / ---------- */

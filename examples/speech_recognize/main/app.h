@@ -11,7 +11,7 @@ typedef enum {
     INPUT_PRESS_DOWN,
     INPUT_PRESS_UP,
     INPUT_CLICK,         // a single click, sent once the double click window has passed
-    INPUT_DOUBLE_CLICK,  // reserved: always returns to the home screen
+    INPUT_DOUBLE_CLICK,  // returns to the home screen, see app_manager_keep_double_click()
     INPUT_LONG_PRESS,    // held for about a second (the press still ends with PRESS_UP)
 } input_event_t;
 
@@ -46,12 +46,20 @@ void app_manager_inject(input_event_t ev);
 // Every knob event goes to the hooks first, in the order they were added. A
 // hook returns true to keep the event from everything after it.
 void app_manager_add_input_hook(bool (*hook)(input_event_t ev));
+// While this is on, a double click goes to the open app instead of to the home
+// screen. Only for while pressing twice quickly is part of something, and there
+// must be another way out. It turns itself off when another screen opens.
+void app_manager_keep_double_click(bool keep);
 // Opens app if it is not already open.
 void app_manager_show(const app_t *app);
 // The open app, or NULL on the home screen.
 const app_t *app_manager_active(void);
-// The time, if it is known, and the battery, such as "3:42 PM  (battery) 85%".
+// The time, if it is known, the battery and the Wi-Fi, such as
+// "3:42 PM  (battery) 85%  (Wi-Fi)". There is a cross after the Wi-Fi if it is
+// not connected, and no Wi-Fi if it is not set up.
 void app_status_text(char *buf, size_t n);
+// A label that shows that and keeps itself up to date. One at a time.
+lv_obj_t *app_status_create(lv_obj_t *parent);
 // Redraws the home screen, for example after a badge count changed.
 void app_manager_refresh_home(void);
 
@@ -64,6 +72,8 @@ void app_manager_refresh_home(void);
 #define COLOR_GREEN  lv_color_hex(0x43A047)
 #define COLOR_BLUE   lv_color_hex(0x1E88E5)
 #define COLOR_AMBER  lv_color_hex(0xFFB300)
+
+#define EXIT_HINT    "Double click to exit"  // goes with the other hints in each app
 
 // Montserrat, with accented letters and curly punctuation. Set up by
 // fonts_init(), which must run before anything is drawn.

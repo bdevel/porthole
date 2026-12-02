@@ -102,7 +102,7 @@ static void show(int i)
     char when[40];
     bool known = stat(path, &st) == 0;
     bool dated = known && clock_stamp(st.st_mtime, true, when, sizeof(when));
-    lv_label_set_text_fmt(details, "%d of %d\n%s%s%s\n%d KB", i + 1, count, names[i], dated ? "\n" : "",
+    lv_label_set_text_fmt(details, "%d of %d\n%s%s%s\n%d KB\n" EXIT_HINT, i + 1, count, names[i], dated ? "\n" : "",
                           dated ? when : "", known ? (int)((st.st_size + 1023) / 1024) : 0);
 
     FILE *f = fopen(path, "rb");

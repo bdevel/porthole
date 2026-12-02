@@ -7,6 +7,9 @@
 #define CLICK_ANGLE   (9 * DEG)     // how far one click of the knob moves the dog
 #define DOG_RATE      (12.0f)       // how quickly it catches up with the knob
 #define DOG_MAX       (330 * DEG)   // but never faster than this, a second
+#define DOG_SENT_MAX  (200 * DEG)   // or than this, when it is sent somewhere
+#define DOG_IN_MAX    (300.0f)      // how quickly it goes in and out
+#define DOG_PEN_R     (HERD_PEN_R + 26)  // the closest it goes to the middle
 #define DOG_TURN_RATE (25.0f)       // how quickly it turns round
 #define REACH         (230.0f)      // sheep notice the dog this close
 #define RUN_SPEED     (110.0f)      // how fast a sheep goes right next to the dog
@@ -27,7 +30,7 @@
 #define SHEEP_POINTS  (10)
 #define BLACK_POINTS  (30)
 #define BLACK_FROM    (2)           // the first day with a black sheep
-#define FULL_DAYS     (7)           // after this many, the days get shorter and the wolf always comes
+#define FULL_DAYS     (8)           // after this many, the days get shorter and the wolf always comes
 #define SHORTER       (0.93f)       // each is this much of the one before
 
 #define RING          (108.0f)      // obstacles are about this far out, so sheep fit past on both sides
@@ -37,6 +40,24 @@
 #define HORSE_SPEED   (70.0f)
 #define HORSE_REACH   (66.0f)       // sheep run from a horse this close
 #define HORSE_PUSH    (150.0f)
+
+#define PIG_SPEED     (20.0f)
+#define PIG_RUN       (85.0f)
+#define PIG_NAP_R     (HERD_PEN_R + 22)
+#define PIG_NEAR_DOG  (60.0f)       // a dog this close wakes it
+#define CHICKEN_SIZE  (7.0f)
+#define CHICKEN_WALK  (14.0f)
+#define CHICKEN_FLY   (150.0f)
+#define CHICKEN_NEAR  (60.0f)       // a dog this close scares it
+#define CHICKEN_HEARS (190.0f)      // and so does a bark this close
+#define CHICKEN_REACH (44.0f)       // sheep run from one flying this close
+#define CHICKEN_PUSH  (130.0f)
+#define RABBIT_R      (152.0f)      // where it sits
+#define RABBIT_SITS_S (1.6f)        // how long there is to bark
+#define RABBIT_RUN    (190.0f)
+#define RABBIT_LIMIT_S (2.4f)       // it goes by then, even if the dog is still far off
+#define RABBIT_NEAR   (50.0f)
+#define CHASE_RATE    (150 * DEG)   // a second
 
 #define WOLF_HIDE_R   (228.0f)      // off the screen
 #define WOLF_SPEED    (44.0f)
@@ -50,18 +71,20 @@
 #define WOLF_LETS_OUT (2)
 
 static const struct {
-    int rocks, trees, ponds, cows, horses;
-    bool wolf, slippery;
+    int hay, trees, ponds, cows, horses, pigs, chickens;
+    bool wolf, rabbit, slippery;
 } scenes[HERD_SCENES] = {
-    [SCENE_MEADOW] = { 0 },
-    [SCENE_ROCKS] = { .rocks = 5 },
-    [SCENE_COWS] = { .rocks = 1, .cows = 2 },
-    [SCENE_POND] = { .ponds = 1, .trees = 1, .rocks = 2 },
-    [SCENE_HORSE] = { .horses = 1, .trees = 1 },
+    [SCENE_MEADOW] = { .chickens = 2 },
+    [SCENE_HAY] = { .hay = 4, .chickens = 3, .rabbit = true },
     [SCENE_WOODS] = { .trees = 4, .wolf = true },
-    [SCENE_SNOW] = { .trees = 2, .rocks = 2, .slippery = true },
+    [SCENE_PIGS] = { .pigs = 2, .hay = 2, .chickens = 2 },
+    [SCENE_COWS] = { .cows = 2, .hay = 1, .rabbit = true },
+    [SCENE_HORSE] = { .horses = 1, .trees = 1, .chickens = 3 },
+    [SCENE_POND] = { .ponds = 1, .trees = 1, .hay = 1, .pigs = 1, .rabbit = true },
+    [SCENE_SNOW] = { .trees = 4, .rabbit = true, .slippery = true },
 };
-static const float sizes[] = { [HERD_ROCK] = 17, [HERD_TREE] = 15, [HERD_POND] = 29, [HERD_COW] = 20, [HERD_HORSE] = 19 };
+static const float sizes[] = { [HERD_HAY] = 16, [HERD_TREE] = 15, [HERD_POND] = 29, [HERD_COW] = 20,
+                               [HERD_HORSE] = 19, [HERD_PIG] = 14 };
 
 static float rnd(herd_t *h)  // 0 up to 1
 {
@@ -86,13 +109,18 @@ static bool at_gate(const herd_t *h, float x, float y)
 
 void herd_dog_xy(const herd_t *h, float *x, float *y)
 {
-    *x = cosf(h->dog) * HERD_DOG_R;
-    *y = sinf(h->dog) * HERD_DOG_R;
+    *x = cosf(h->dog) * h->dog_ring;
+    *y = sinf(h->dog) * h->dog_ring;
 }
 
 bool herd_wolf_visible(const herd_t *h)
 {
     return h->wolf.state == WOLF_COMING || h->wolf.state == WOLF_LEAVING;
+}
+
+bool herd_rabbit_visible(const herd_t *h)
+{
+    return h->rabbit.state >= RABBIT_SITS;
 }
 
 /* ---------- setting up a day ---------- */
@@ -111,7 +139,7 @@ static bool is_clear(const herd_t *h, float x, float y, float r, int except)
 
 static void add_blocks(herd_t *h, herd_block_kind_t kind, int n)
 {
-    bool walks = kind == HERD_COW || kind == HERD_HORSE;
+    bool walks = kind >= HERD_COW;
     for (int tries = 0; n > 0 && tries < 80 && h->block_count < HERD_BLOCKS; tries++) {
         herd_block_t b = { .kind = kind, .r = sizes[kind], .angle = rnd(h) * 2 * PI_F, .ring = RING };
         if (!walks && kind != HERD_POND) {
@@ -127,6 +155,7 @@ static void add_blocks(herd_t *h, herd_block_kind_t kind, int n)
         b.face = walks ? b.angle + b.dir * PI_F / 2 : rnd(h) * 2 * PI_F;
         b.walking = walks;
         b.wait_s = 2 + 3 * rnd(h);
+        b.pig_s = 3 + 5 * rnd(h);
         h->blocks[h->block_count++] = b;
         n--;
     }
@@ -154,7 +183,28 @@ static void set_up_day(herd_t *h)
     add_blocks(h, HERD_HORSE, scenes[h->scene].horses);
     add_blocks(h, HERD_COW, scenes[h->scene].cows + (later && h->day % 2));
     add_blocks(h, HERD_TREE, scenes[h->scene].trees);
-    add_blocks(h, HERD_ROCK, scenes[h->scene].rocks);
+    add_blocks(h, HERD_HAY, scenes[h->scene].hay);
+    add_blocks(h, HERD_PIG, scenes[h->scene].pigs);
+
+    h->chicken_count = scenes[h->scene].chickens + (later ? 1 : 0);
+    for (int i = 0; i < h->chicken_count; i++) {
+        herd_chicken_t *c = &h->chickens[i];
+        float a = 0, r = 0;
+        for (int tries = 0; tries < 60; tries++) {
+            a = rnd(h) * 2 * PI_F;
+            r = HERD_PEN_R + 25 + rnd(h) * (HERD_FIELD_R - HERD_PEN_R - 45);
+            if (is_clear(h, cosf(a) * r, sinf(a) * r, CHICKEN_SIZE, -1)) {
+                break;
+            }
+        }
+        *c = (herd_chicken_t){ .x = cosf(a) * r, .y = sinf(a) * r, .face = rnd(h) * 2 * PI_F, .wait_s = rnd(h) };
+    }
+
+    memset(&h->rabbit, 0, sizeof(h->rabbit));
+    if (scenes[h->scene].rabbit || later) {
+        h->rabbit.state = RABBIT_AWAY;
+        h->rabbit.wait_s = 9 + 6 * rnd(h);
+    }
 
     memset(&h->wolf, 0, sizeof(h->wolf));
     h->wolf.ring = WOLF_HIDE_R;
@@ -187,6 +237,7 @@ void herd_start(herd_t *h, uint32_t seed)
     h->day = 1;
     h->dog = h->dog_target = PI_F / 2;  // at the bottom
     h->dog_dir = 1;
+    h->dog_ring = h->ring_target = HERD_DOG_R;
     h->dog_face = PI_F;
     set_up_day(h);
 }
@@ -210,7 +261,40 @@ void herd_turn(herd_t *h, int clicks)
     if (clicks != 0) {
         h->dog_target += clicks * CLICK_ANGLE;
         h->dog_dir = clicks > 0 ? 1 : -1;
+        h->ring_target = HERD_DOG_R;  // back to the edge
+        h->dog_sent = false;
     }
+}
+
+void herd_go(herd_t *h, float x, float y)
+{
+    for (int i = 0; i < h->block_count; i++) {  // beside things, not on them
+        const herd_block_t *b = &h->blocks[i];
+        float dx = x - b->x, dy = y - b->y, d = sqrtf(dx * dx + dy * dy) + 0.01f, r = b->r + 14;
+        if (d < r) {
+            x = b->x + dx / d * r;
+            y = b->y + dy / d * r;
+        }
+    }
+    h->dog_target = h->dog + angle_between(atan2f(y, x), h->dog);  // the shorter way round the pen
+    h->ring_target = fminf(fmaxf(hypotf(x, y), DOG_PEN_R), HERD_DOG_R);
+    h->dog_sent = true;
+}
+
+static void scare_chicken(herd_t *h, herd_chicken_t *c, float from_x, float from_y)
+{
+    float a = atan2f(c->y - from_y, c->x - from_x) + (rnd(h) - 0.5f) * 1.6f;
+    c->vx = cosf(a) * CHICKEN_FLY;
+    c->vy = sinf(a) * CHICKEN_FLY;
+    c->fly_s = 0.8f + 0.7f * rnd(h);
+    c->calm_s = c->fly_s + 1.5f;
+}
+
+static void wake_pig(herd_t *h, herd_block_t *b)
+{
+    b->pig = PIG_RUNS;
+    b->pig_s = 2 + rnd(h);
+    b->dir = angle_between(b->angle, h->dog) > 0 ? 1 : -1;  // away from the dog
 }
 
 bool herd_bark(herd_t *h)
@@ -230,8 +314,19 @@ bool herd_bark(herd_t *h)
             b->dir = -b->dir;
             b->walking = true;
             b->wait_s = 3;
+        } else if (b->kind == HERD_PIG) {
+            h->pig_woken |= b->pig == PIG_NAPS;
+            wake_pig(h, b);
         }
     }
+    float x, y;
+    herd_dog_xy(h, &x, &y);
+    for (int i = 0; i < h->chicken_count; i++) {
+        if (hypotf(h->chickens[i].x - x, h->chickens[i].y - y) < CHICKEN_HEARS) {
+            scare_chicken(h, &h->chickens[i], x, y);
+        }
+    }
+    h->rabbit_heard = h->rabbit.state == RABBIT_SITS || h->rabbit.state == RABBIT_CHASED;
     return true;
 }
 
@@ -296,6 +391,11 @@ static void move_sheep(herd_t *h, int i, float dog_x, float dog_y, float dt)
             push_from(h->blocks[j].x, h->blocks[j].y, HORSE_REACH, HORSE_PUSH, s, &want_x, &want_y);
         }
     }
+    for (int j = 0; j < h->chicken_count; j++) {
+        if (h->chickens[j].fly_s > 0) {
+            push_from(h->chickens[j].x, h->chickens[j].y, CHICKEN_REACH, CHICKEN_PUSH, s, &want_x, &want_y);
+        }
+    }
     float r = sqrtf(s->x * s->x + s->y * s->y) + 0.01f;
     if (r > HERD_FIELD_R - 15) {
         float push = fminf((r - (HERD_FIELD_R - 15)) / 15, 2.5f) * EDGE_SPEED;
@@ -338,6 +438,180 @@ static void move_sheep(herd_t *h, int i, float dog_x, float dog_y, float dt)
     }
 }
 
+// Moves something round the pen and in or out. Returns false, without moving
+// it, if something is in the way.
+static bool walk(herd_t *h, int i, float angle, float ring)
+{
+    herd_block_t *b = &h->blocks[i];
+    float x = cosf(angle) * ring, y = sinf(angle) * ring;
+    if (!is_clear(h, x, y, b->r, i)) {
+        return false;
+    }
+    b->angle = angle;
+    b->ring = ring;
+    b->x = x;
+    b->y = y;
+    return true;
+}
+
+// Pigs wander about, then find the gate and have a nap in it. A bark wakes them
+// up, and so does the dog if it is close.
+static int move_pig(herd_t *h, int i, float dog_x, float dog_y, float dt)
+{
+    herd_block_t *b = &h->blocks[i];
+    int events = 0;
+    b->pig_s -= dt;
+    float ring = b->ring, to_ring = RING, speed = b->pig == PIG_RUNS ? PIG_RUN : PIG_SPEED;
+    if (b->pig == PIG_NAPS) {
+        if (hypotf(b->x - dog_x, b->y - dog_y) > PIG_NEAR_DOG) {
+            return 0;
+        }
+        wake_pig(h, b);
+        return HERD_OINK;
+    }
+    if (b->pig != PIG_TO_GATE && b->pig_s <= 0) {
+        bool taken = false;  // there is only room for one
+        for (int j = 0; j < h->block_count; j++) {
+            taken |= j != i && h->blocks[j].kind == HERD_PIG &&
+                     (h->blocks[j].pig == PIG_NAPS || h->blocks[j].pig == PIG_TO_GATE);
+        }
+        bool ran = b->pig == PIG_RUNS;
+        b->pig = ran || taken ? PIG_WANDERS : PIG_TO_GATE;
+        b->pig_s = b->pig == PIG_TO_GATE ? 14 : 6 + 5 * rnd(h);
+    }
+    if (b->pig == PIG_TO_GATE) {
+        float off = angle_between(h->gate, b->angle);
+        b->dir = off > 0 ? 1 : -1;
+        if (fabsf(off) < 25 * DEG) {
+            to_ring = PIG_NAP_R;
+        }
+        if (fabsf(off) < 3 * DEG) {
+            speed = 0;
+            if (fabsf(ring - PIG_NAP_R) < 1) {
+                b->pig = PIG_NAPS;
+                events |= HERD_NAP;
+            }
+        }
+        if (b->pig_s <= 0) {  // something is in its way
+            b->pig = PIG_WANDERS;
+            b->pig_s = 5;
+        }
+    }
+    float in = fminf(fmaxf(to_ring - ring, -40 * dt), 40 * dt);
+    float angle = b->angle + b->dir * speed / ring * dt;
+    if (!walk(h, i, angle, ring + in) && !walk(h, i, angle, ring)) {
+        b->dir = -b->dir;
+    }
+    if (b->pig != PIG_NAPS && speed > 0) {
+        turn_to(&b->face, b->angle + b->dir * PI_F / 2, FACE_RATE * dt);
+    }
+    return events;
+}
+
+static int move_chicken(herd_t *h, herd_chicken_t *c, float dog_x, float dog_y, float dt)
+{
+    int events = 0;
+    float r = hypotf(c->x, c->y) + 0.01f;
+    c->calm_s = fmaxf(c->calm_s - dt, 0);
+    if (c->fly_s <= 0 && c->calm_s <= 0 && hypotf(c->x - dog_x, c->y - dog_y) < CHICKEN_NEAR) {
+        scare_chicken(h, c, dog_x, dog_y);
+        events |= HERD_CLUCK;
+    }
+    if (c->fly_s > 0) {
+        c->fly_s -= dt;
+        // It flies over everything, but comes down on the grass.
+        if (c->fly_s <= 0 && (r < HERD_PEN_R + 14 || !is_clear(h, c->x, c->y, CHICKEN_SIZE, -1))) {
+            c->fly_s = 0.1f;
+        }
+        if (r > HERD_FIELD_R - 8 && c->vx * c->x + c->vy * c->y > 0) {
+            float a = atan2f(-c->y, -c->x) + (rnd(h) - 0.5f) * 1.8f;  // back over the field
+            c->vx = cosf(a) * CHICKEN_FLY;
+            c->vy = sinf(a) * CHICKEN_FLY;
+        }
+        c->x += c->vx * dt;
+        c->y += c->vy * dt;
+        if (c->fly_s <= 0) {
+            c->vx = c->vy = 0;
+            c->wait_s = 0.5f;
+        }
+    } else {
+        c->wait_s -= dt;
+        if (c->wait_s <= 0) {
+            bool stop = c->vx != 0 || c->vy != 0;  // pecks, walks a little, pecks again
+            float a = r > HERD_FIELD_R - 20 ? atan2f(-c->y, -c->x) : rnd(h) * 2 * PI_F;
+            c->vx = stop ? 0 : cosf(a) * CHICKEN_WALK;
+            c->vy = stop ? 0 : sinf(a) * CHICKEN_WALK;
+            c->wait_s = 0.4f + 1.2f * rnd(h);
+        }
+        float x = c->x + c->vx * dt, y = c->y + c->vy * dt, to = hypotf(x, y);
+        if (to > HERD_PEN_R + 12 && to < HERD_FIELD_R && is_clear(h, x, y, CHICKEN_SIZE, -1)) {
+            c->x = x;
+            c->y = y;
+        }
+    }
+    if (c->vx != 0 || c->vy != 0) {
+        turn_to(&c->face, atan2f(c->vy, c->vx), FACE_RATE * dt);
+    }
+    return events;
+}
+
+// The dog cannot help going after a rabbit, unless a bark sends it away first.
+// It is never caught.
+static int move_rabbit(herd_t *h, float dog_x, float dog_y, float dt)
+{
+    herd_rabbit_t *r = &h->rabbit;
+    int events = 0;
+    if (r->state == RABBIT_NONE) {
+        return 0;
+    }
+    r->wait_s -= dt;
+    if (r->state == RABBIT_AWAY) {
+        if (r->wait_s > 0) {
+            return 0;
+        }
+        r->state = RABBIT_SITS;
+        r->wait_s = RABBIT_SITS_S;
+        r->angle = h->dog + PI_F + (rnd(h) - 0.5f) * 1.8f;  // on the other side
+        r->ring = RABBIT_R;
+        r->face = r->angle + PI_F;
+        events |= HERD_RABBIT_HERE;
+    } else if (r->state == RABBIT_LEAVES) {
+        r->ring += RABBIT_RUN * dt;
+        r->face = r->angle;
+        if (r->ring > WOLF_HIDE_R) {
+            r->state = RABBIT_AWAY;
+            r->wait_s = 12 + 8 * rnd(h);
+        }
+    } else if (h->rabbit_heard) {
+        if (r->state == RABBIT_CHASED) {
+            h->dog_target = h->dog;  // the dog gives up
+        }
+        r->state = RABBIT_LEAVES;
+        h->score += HERD_RABBIT_POINTS;
+        events |= HERD_RABBIT_GONE;
+    } else if (r->state == RABBIT_SITS) {
+        if (r->wait_s <= 0) {
+            r->state = RABBIT_CHASED;
+            r->wait_s = RABBIT_LIMIT_S;
+            h->dog_target = h->dog;
+            events |= HERD_CHASE;
+        }
+    } else {
+        float off = angle_between(r->angle, h->dog_target);
+        h->dog_target += fminf(fmaxf(off, -CHASE_RATE * dt), CHASE_RATE * dt);
+        h->dog_dir = off > 0 ? 1 : -1;
+        h->ring_target = HERD_DOG_R;
+        h->dog_sent = false;
+        if (r->wait_s <= 0 || hypotf(dog_x - r->x, dog_y - r->y) < RABBIT_NEAR) {
+            r->state = RABBIT_LEAVES;
+        }
+    }
+    h->rabbit_heard = false;
+    r->x = cosf(r->angle) * r->ring;
+    r->y = sinf(r->angle) * r->ring;
+    return events;
+}
+
 // Cows and horses walk round the pen, stop for a while, and turn back when
 // something is in the way.
 static void move_block(herd_t *h, int i, float dt)
@@ -357,13 +631,7 @@ static void move_block(herd_t *h, int i, float dt)
     }
     if (b->walking) {
         float speed = horse ? HORSE_SPEED : (h->bark_wait_s > 0 ? COW_HURRY : COW_SPEED);
-        float angle = b->angle + b->dir * speed / b->ring * dt;
-        float x = cosf(angle) * b->ring, y = sinf(angle) * b->ring;
-        if (is_clear(h, x, y, b->r, i)) {
-            b->angle = angle;
-            b->x = x;
-            b->y = y;
-        } else {
+        if (!walk(h, i, b->angle + b->dir * speed / b->ring * dt, b->ring)) {
             b->dir = -b->dir;
         }
     }
@@ -465,16 +733,32 @@ int herd_step(herd_t *h, float dt)
     if (h->left_s <= 0 || h->home == h->count) {
         return 0;
     }
+    float was_x, was_y, dog_x, dog_y, most = (h->dog_sent ? DOG_SENT_MAX : DOG_MAX) * dt;
+    herd_dog_xy(h, &was_x, &was_y);
     float move = (h->dog_target - h->dog) * fminf(DOG_RATE * dt, 1);
-    h->dog += fminf(fmaxf(move, -DOG_MAX * dt), DOG_MAX * dt);
-    turn_to(&h->dog_face, h->dog + h->dog_dir * PI_F / 2, DOG_TURN_RATE * dt);
-
-    float dog_x, dog_y;
+    float in = (h->ring_target - h->dog_ring) * fminf(DOG_RATE * dt, 1);
+    h->dog += fminf(fmaxf(move, -most), most);
+    h->dog_ring += fminf(fmaxf(in, -DOG_IN_MAX * dt), DOG_IN_MAX * dt);
     herd_dog_xy(h, &dog_x, &dog_y);
-    int events = move_wolf(h, dog_x, dog_y, dt);
-    for (int i = 0; i < h->block_count; i++) {
-        move_block(h, i, dt);
+    if (!h->dog_sent) {
+        turn_to(&h->dog_face, h->dog + h->dog_dir * PI_F / 2, DOG_TURN_RATE * dt);
+    } else if (hypotf(dog_x - was_x, dog_y - was_y) > 30 * dt) {
+        turn_to(&h->dog_face, atan2f(dog_y - was_y, dog_x - was_x), DOG_TURN_RATE * dt);
     }
+
+    int events = move_wolf(h, dog_x, dog_y, dt) | (h->pig_woken ? HERD_OINK : 0);
+    h->pig_woken = false;
+    for (int i = 0; i < h->block_count; i++) {
+        if (h->blocks[i].kind == HERD_PIG) {
+            events |= move_pig(h, i, dog_x, dog_y, dt);
+        } else {
+            move_block(h, i, dt);
+        }
+    }
+    for (int i = 0; i < h->chicken_count; i++) {
+        events |= move_chicken(h, &h->chickens[i], dog_x, dog_y, dt);
+    }
+    events |= move_rabbit(h, dog_x, dog_y, dt);
     int spot = 0;
     for (int i = 0; i < h->count; i++) {
         herd_sheep_t *s = &h->sheep[i];

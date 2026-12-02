@@ -20,6 +20,7 @@ extern const app_t app_draw;
 extern const app_t app_games;
 extern const app_t app_translate;
 extern const app_t app_books;
+extern const app_t app_bluetooth;
 
 // Background work each app needs before it is first opened.
 void recorder_init(void);
@@ -50,6 +51,8 @@ bool messages_picture_is_open(void);
 // there is a new one to list.
 bool books_is_open(const char *id);
 void books_changed(void);
+// Whether a book is showing one word after another by itself. LVGL task only.
+bool books_reading(void);
 // For self tests: what Books is showing, and how many words come before this one.
 void books_test_info(char *buf, size_t n, uint32_t *done);
 
@@ -60,6 +63,7 @@ void messages_refresh_light(void);
 // ("chime", "Timer done", "low-battery"). Does nothing if the name is unknown
 // or the recorder is using the speaker. Safe from any task.
 bool sounds_play_named(const char *name);
+bool sounds_play_now(const char *name);  // the same, but cuts off a game's sound that is still playing
 
 // Plays mono 16 bit samples through the speaker at the Sounds volume. The
 // buffer must stay valid until sounds_pcm_in_use() says it is no longer used.
@@ -67,6 +71,7 @@ bool sounds_play_pcm(const int16_t *pcm, size_t samples, int rate);
 bool sounds_play_aac(const void *aac, size_t len);  // the same, for AAC (ADTS), decoded as it plays
 bool sounds_pcm_in_use(const void *pcm);
 bool sounds_clip_active(void);  // one of those two is playing, or about to
+bool sounds_playing(void);      // anything at all
 void sounds_stop(void);
 // Plays the wake up sound until alarm_ringing() is false or sounds_stop(). It
 // starts quiet and takes a minute to reach full volume (the speaker is at 80

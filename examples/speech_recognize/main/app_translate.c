@@ -182,8 +182,9 @@ static void enter(lv_obj_t *scr)
     lv_obj_align(status, LV_ALIGN_TOP_MID, 0, 328);
     lv_obj_t *hint = lv_label_create(scr);
     lv_obj_set_style_text_color(hint, COLOR_DIM, 0);
-    lv_label_set_text(hint, "Turn to choose, hold to talk");
-    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 360);
+    lv_label_set_text(hint, "Turn to choose, hold to talk\n" EXIT_HINT);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 356);
 
     ui_alive = true;
     refresh();

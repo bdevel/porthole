@@ -1,10 +1,11 @@
-// Hummingbird: turn the knob to fly up and down. Put the beak in an open
+// Hummingbird: turn the knob or drag to fly up and down. Put the beak in an open
 // flower and the bird hovers there and sips. Emptying flowers one after
 // another multiplies their points, but leaving one half full starts the chain
 // again. Fly over fences and bushes, under willow branches, and round bees.
 // The dots round the bottom edge show the bird's energy, and the drops over a
-// flower show its nectar. A bird with more energy flies faster. Click to
-// pause. The rules are in nectar.c.
+// flower show its nectar. A bird with more energy flies faster. Streaks show
+// which way a gust of wind will push. Get to a flower before the other
+// hummingbird empties it. Click to pause. The rules are in nectar.c.
 
 #include <stdio.h>
 #include "esp_log.h"
@@ -26,9 +27,16 @@ static const char *TAG = "hummingbird";
 #define LOOK_S        (25.0f)     // how long each time of day lasts
 #define FADE_S        (3.0f)
 #define LOOK_STEPS    (12)        // each step of a fade redraws everything
-#define BIRD_LEFT     (30)        // what to redraw for the bird, from its middle and its beak
+#define BIRD_LEFT     (74)        // what to redraw for the bird, from its middle and its beak
 #define BIRD_UP       (28)
 #define BIRD_DOWN     (36)
+#define LINES_FROM    (95.0f)     // the bird has speed lines behind it from this speed
+#define LINES_MAX     (40)
+#define STREAKS       (7)         // of wind. LVGL redraws everything if there are over 32 areas
+#define BREEZE_STREAKS (2)        // how many there are without a gust
+#define STREAK_W      (44)
+#define STREAK_H      (16)
+#define DRAG          (1.2f)      // the bird moves this much further than the finger
 
 #define STEM       lv_color_hex(0x2E7D32)
 #define BUD        lv_color_hex(0x7A9F5A)
@@ -41,12 +49,18 @@ typedef enum { PLAYING, PAUSED, OVER } state_t;
 
 static nectar_t g;
 static state_t state;
-static lv_obj_t *field, *score, *pop, *panel;
+static lv_obj_t *field, *score, *pop;
 static lv_timer_t *timer;
 static int64_t last_us, pop_us;
 static int score_shown, lit_shown, dist_shown, look_shown, wing, bird_y;
 static float wing_s, frame_s;
 static lv_area_t flower_shown[NECTAR_FLOWERS], block_shown[NECTAR_BLOCKS], bird_shown;  // x2 is -1 for nowhere
+static lv_area_t rival_shown, streak_shown[STREAKS];
+static struct {
+    bool used;
+    float x, y;
+    int speed, slope;  // slope is how many pixels it goes down for every 10 across
+} streaks[STREAKS];
 
 static int frames;
 static int64_t playing_from_us, longest_us;
@@ -252,6 +266,83 @@ static void draw_bird(lv_draw_ctx_t *ctx)
     }
 }
 
+// Behind the bird, and longer the faster it goes.
+static void draw_lines(lv_draw_ctx_t *ctx)
+{
+    int length = (int)LV_MIN((g.speed - LINES_FROM) * 0.6f, LINES_MAX);
+    if (length < 5) {
+        return;
+    }
+    lv_color_t c = lv_color_mix(lv_color_white(), COLOR_OF(sky), 190);
+    for (int i = 0; i < 3; i++) {
+        int shift = ((int)g.dist / 6 + i * 5) % 9;  // so that they flicker past
+        int w = length - (i == 1 ? 0 : length / 3);
+        game_box(ctx, NECTAR_BIRD_X - 28 - shift / 2 - w, bird_y + 2 + i * 11, w, 2, 1, c);
+    }
+}
+
+static lv_area_t rival_area(void)
+{
+    int x = (int)g.rival.x, y = (int)g.rival.y;
+    return (lv_area_t){ x - 2, y - BIRD_UP, x + 70, y + BIRD_DOWN };
+}
+
+// Like the bird, but purple and facing the other way.
+static void draw_rival(lv_draw_ctx_t *ctx)
+{
+    lv_area_t a = rival_area();
+    if (g.rival.state == RIVAL_AWAY || !_lv_area_is_on(&a, ctx->clip_area)) {
+        return;
+    }
+    const int x = (int)g.rival.x + NECTAR_BEAK_X - NECTAR_BIRD_X, y = (int)g.rival.y;
+    lv_color_t back = lv_color_hex(0x6A1B9A), dark = lv_color_hex(0x38006B), wings = lv_color_hex(0xF3DDFF);
+    ellipse(ctx, x + 20, y + 24, 8, 4, dark);
+    ellipse(ctx, x + 15, y + 28, 5, 6, dark);
+    ellipse(ctx, x + 6, y + 14, 15, 11, back);
+    ellipse(ctx, x, y + 17, 9, 8, lv_color_hex(0xE1D5EC));
+    ellipse(ctx, x - 9, y + 7, 7, 6, lv_color_hex(0xFF8F00));
+    ellipse(ctx, x - 9, y, 10, 9, back);
+    game_box(ctx, x - (NECTAR_BEAK_X - NECTAR_BIRD_X), y - 1, NECTAR_BEAK_X - NECTAR_BIRD_X - 17, 3, 1, COLOR_OF(text));
+    ellipse(ctx, x - 12, y - 2, 3, 3, lv_color_black());
+    game_box(ctx, x - 14, y - 4, 2, 2, 0, lv_color_white());
+    game_box(ctx, x - 17, y - 7, 9, 2, 1, lv_color_black());  // a cheeky eyebrow
+    if (wing == 0) {
+        ellipse(ctx, x + 9, y - 8, 7, 17, wings);
+    } else if (wing == 2) {
+        ellipse(ctx, x + 9, y + 20, 6, 14, wings);
+    } else {
+        ellipse(ctx, x + 14, y + 7, 14, 5, wings);
+    }
+}
+
+static lv_area_t streak_area(int i)
+{
+    int x = (int)streaks[i].x, y = (int)streaks[i].y;
+    return (lv_area_t){ x - 1, y - STREAK_H, x + STREAK_W, y + STREAK_H };
+}
+
+// A puff of wind: a line that tilts the way it is blowing, with a curl in front
+// and a shorter line under it.
+static void draw_streak(lv_draw_ctx_t *ctx, int i)
+{
+    lv_area_t a = streak_area(i);
+    if (!streaks[i].used || !_lv_area_is_on(&a, ctx->clip_area)) {
+        return;
+    }
+    const int x = (int)streaks[i].x, y = (int)streaks[i].y, slope = streaks[i].slope;
+    lv_color_t c = lv_color_mix(lv_color_white(), COLOR_OF(sky), slope ? 220 : 130);
+    for (int k = 0; k < 8; k++) {  // it goes left, so the front is lower when it blows down
+        int down = (20 - k * 5) * slope / 10;
+        game_box(ctx, x + k * 5, y + down, 6, 3, 1, c);
+        if (k > 2 && k < 7) {
+            game_box(ctx, x + k * 5, y + down + 6, 6, 2, 1, c);
+        }
+    }
+    int front = y + 20 * slope / 10;
+    game_box(ctx, x, front - 6, 3, 7, 1, c);
+    game_box(ctx, x + 2, front - 8, 5, 3, 1, c);
+}
+
 static int lit_dots(void)
 {
     return g.energy > 0 ? LV_MAX((int)(g.energy * GAME_DOTS / NECTAR_FULL + 0.5f), 1) : 0;
@@ -289,6 +380,11 @@ static void draw_cb(lv_event_t *e)
             draw_block(ctx, &g.blocks[i]);
         }
     }
+    for (int i = 0; i < STREAKS; i++) {
+        draw_streak(ctx, i);
+    }
+    draw_rival(ctx);
+    draw_lines(ctx);
     draw_bird(ctx);
     static const uint32_t colors[3] = { 0xFF3D00, 0xFFCA28, 0xB2FF59 };
     game_gauge(ctx, lit_dots(), colors, 0x2A5E35);
@@ -315,6 +411,27 @@ static void redraw(lv_area_t *was, bool used, lv_area_t now)
     }
 }
 
+static void move_streaks(void)
+{
+    bool gust = g.gust_s > 0;
+    int want = gust ? STREAKS : (nectar_breeze(&g) > 0 ? BREEZE_STREAKS : 0);
+    for (int i = 0; i < STREAKS; i++) {
+        if (streaks[i].used) {
+            streaks[i].x -= (streaks[i].speed + g.speed) * frame_s;
+            streaks[i].y += streaks[i].speed * streaks[i].slope / 10.0f * frame_s;
+            streaks[i].used = streaks[i].x > -STREAK_W;
+        } else if (i < want && esp_random() % 12 == 0) {
+            streaks[i].used = true;
+            streaks[i].slope = gust ? 3 * g.gust_dir : 0;
+            streaks[i].speed = gust ? 320 + esp_random() % 120 : 70 + esp_random() % 60;
+            streaks[i].x = DRV_LCD_H_RES;
+            // Starts higher or lower, so that it crosses the middle.
+            streaks[i].y = 90 + esp_random() % 190 - (gust ? 45 * g.gust_dir : 0);
+        }
+        redraw(&streak_shown[i], streaks[i].used, streak_area(i));
+    }
+}
+
 static void show(void)
 {
     for (int i = 0; i < NECTAR_FLOWERS; i++) {
@@ -330,6 +447,8 @@ static void show(void)
     wing = (int)wing_s % 4;
     wing = wing == 3 ? 1 : wing;  // up, level, down, level
     redraw(&bird_shown, true, bird_area(bird_y));
+    redraw(&rival_shown, g.rival.state != RIVAL_AWAY, rival_area());
+    move_streaks();
 
     if ((int)g.dist != dist_shown || lit_dots() != lit_shown) {
         dist_shown = (int)g.dist;
@@ -360,25 +479,23 @@ static void set_state(state_t s)
     }
     state = s;
     if (s == PLAYING) {
-        lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
         last_us = playing_from_us = now;
         longest_us = frames = 0;
         return;
     }
     lv_obj_add_flag(pop, LV_OBJ_FLAG_HIDDEN);
     if (s == PAUSED) {
-        lv_label_set_text(panel, "Paused\n\nClick to go on\nHold for the list");
+        game_menu("Play", "Paused");
     } else {
         bool record = g.score > settings_nectar_best();
         if (record) {
             settings_set_nectar_best(g.score);
             settings_save();
         }
-        lv_label_set_text_fmt(panel, "%s\nYour bird is back\nin its nest\n\nScore %d, best %d\n\nClick to play again\nHold for the list",
-                              record ? "Nap time. New best!" : "Nap time", g.score, settings_nectar_best());
+        game_menu("Play again", "%s\nYour bird is back\nin its nest\n\nScore %d, best %d",
+                  record ? "Nap time. New best!" : "Nap time", g.score, settings_nectar_best());
         ESP_LOGI(TAG, "Nap time after %d s, score %d, best %d", (int)g.time_s, g.score, settings_nectar_best());
     }
-    lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void new_game(void)
@@ -390,13 +507,40 @@ static void new_game(void)
     for (int i = 0; i < NECTAR_BLOCKS; i++) {
         block_shown[i].x2 = -1;
     }
-    bird_shown.x2 = -1;
+    for (int i = 0; i < STREAKS; i++) {
+        streaks[i].used = false;
+        streak_shown[i].x2 = -1;
+    }
+    bird_shown.x2 = rival_shown.x2 = -1;
     score_shown = look_shown = -1;
     frame_s = 0;
     pop_us = 0;
     show();
     lv_obj_invalidate(field);
     set_state(PLAYING);
+}
+
+static void go_on(void)
+{
+    if (state == PAUSED) {
+        set_state(PLAYING);
+    } else if (state == OVER) {
+        new_game();
+    }
+}
+
+static void drag(int dy)
+{
+    if (state == PLAYING) {
+        nectar_drag(&g, dy * DRAG);
+    }
+}
+
+static void tell(const char *text)
+{
+    pop_us = esp_timer_get_time();
+    lv_label_set_text(pop, text);
+    lv_obj_clear_flag(pop, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void frame_cb(lv_timer_t *t)
@@ -428,7 +572,19 @@ static void frame_cb(lv_timer_t *t)
             lv_label_set_text_fmt(pop, "+%d", g.last_points);
         }
         lv_obj_clear_flag(pop, LV_OBJ_FLAG_HIDDEN);
-        sounds_play_named("Chirp");
+        sounds_play_named(esp_random() & 1 ? "Chirp" : "Tweet");
+    } else if (events & NECTAR_SHOOED) {
+        lv_label_set_text_fmt(pop, "You got there first! +%d", NECTAR_SHOO_POINTS);
+        pop_us = now;
+        lv_obj_clear_flag(pop, LV_OBJ_FLAG_HIDDEN);
+        sounds_play_now("Chitter");
+    } else if (events & NECTAR_STOLEN) {
+        tell("It drank it all!");
+    } else if (events & NECTAR_RIVAL) {
+        tell("Here comes a rival!");
+        sounds_play_named("Chitter");
+    } else if (events & NECTAR_GUST) {
+        tell(g.gust_dir > 0 ? "Wind, blowing down" : "Wind, blowing up");
     } else if (pop_us && now - pop_us > POP_SHOW_US) {
         pop_us = 0;
         lv_obj_add_flag(pop, LV_OBJ_FLAG_HIDDEN);
@@ -456,14 +612,14 @@ static void start(lv_obj_t *parent)
     field = lv_obj_create(parent);
     lv_obj_remove_style_all(field);
     lv_obj_set_size(field, DRV_LCD_H_RES, DRV_LCD_V_RES);
-    lv_obj_clear_flag(field, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(field, LV_OBJ_FLAG_SCROLLABLE);
+    game_touch(field, drag);
     lv_obj_add_event_cb(field, draw_cb, LV_EVENT_DRAW_MAIN, NULL);
     lv_obj_add_event_cb(field, draw_cb, LV_EVENT_COVER_CHECK, NULL);
     score = label(parent, FONT_TITLE, 20);
     pop = label(parent, FONT_BODY, 354);
     lv_obj_set_style_text_color(pop, lv_color_white(), 0);
     lv_obj_add_flag(pop, LV_OBJ_FLAG_HIDDEN);
-    panel = game_panel(parent);
     new_game();
     timer = lv_timer_create(frame_cb, GAME_FRAME_MS, NULL);
 }
@@ -473,22 +629,13 @@ static void stop(void)
     lv_timer_del(timer);
 }
 
-static bool on_input(input_event_t ev)
+static void on_input(input_event_t ev)
 {
-    if (state == PLAYING) {
-        if (ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) {
-            nectar_move(&g, ev == INPUT_ROTATE_RIGHT ? 1 : -1);
-        } else if (ev == INPUT_CLICK) {
-            set_state(PAUSED);
-        }
-    } else if (ev == INPUT_LONG_PRESS) {
-        return false;
-    } else if (ev == INPUT_CLICK && state == PAUSED) {
-        set_state(PLAYING);
+    if (ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) {
+        nectar_move(&g, ev == INPUT_ROTATE_RIGHT ? 1 : -1);
     } else if (ev == INPUT_CLICK) {
-        new_game();
+        set_state(PAUSED);
     }
-    return true;
 }
 
 static void best(char *buf, size_t n)
@@ -501,10 +648,12 @@ static void best(char *buf, size_t n)
 const game_t game_hummingbird = {
     .name = "Hummingbird",
     .about = "Sip before the flowers close",
+    .how = "Turn to fly up and down,\nor drag anywhere.\nPut the beak in a flower to sip.\nBeat your rival to it.\nClick to pause.",
     .icon = ICON_FLOWER,
     .color = 0xF48FB1,
     .best = best,
     .start = start,
     .stop = stop,
     .on_input = on_input,
+    .go_on = go_on,
 };

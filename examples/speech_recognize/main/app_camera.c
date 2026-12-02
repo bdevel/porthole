@@ -307,7 +307,8 @@ static void enter(lv_obj_t *scr)
     lv_obj_center(status);
 
     hint = lv_label_create(scr);
-    lv_label_set_text(hint, sdcard_ok ? "Click to take a photo" : "No SD card, photos won't save");
+    lv_label_set_text(hint, sdcard_ok ? "Click to take a photo\n" EXIT_HINT : "No SD card, photos won't save\n" EXIT_HINT);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_color(hint, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(hint, LV_OPA_60, 0);
     lv_obj_set_style_pad_hor(hint, 12, 0);

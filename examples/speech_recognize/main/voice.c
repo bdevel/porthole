@@ -156,6 +156,7 @@ esp_http_client_handle_t voice_post(const char *url, const uint8_t *data, size_t
     if (c == NULL) {
         return NULL;
     }
+    net_wake();  // until voice_post_end()
     char auth[96];
     snprintf(auth, sizeof(auth), "Bearer %s", CONFIG_WATCHER_API_TOKEN);
     esp_http_client_set_header(c, "Authorization", auth);
@@ -182,6 +183,7 @@ void voice_post_end(esp_http_client_handle_t c)
     if (c) {
         esp_http_client_close(c);
         esp_http_client_cleanup(c);
+        net_rest();
     }
 }
 

@@ -1,6 +1,6 @@
 // Animal Pairs: a memory game. Tap a tile to turn it over, or turn the knob to
 // choose one and click. Find all the pairs in as few tries as you can. Hold to
-// go back to the list. The rules are in pairs.c.
+// pause. The rules are in pairs.c.
 
 #include <stdio.h>
 #include "esp_log.h"
@@ -30,7 +30,7 @@ static const char *TAG = "pairs";
 typedef enum { CAT, RABBIT, BEAR, PANDA, FROG, PIG, CHICK, KOALA } animal_t;
 
 static pairs_t p;
-static lv_obj_t *tiles[PAIRS_TILES], *count, *panel;
+static lv_obj_t *tiles[PAIRS_TILES], *count;
 static lv_timer_t *later;  // turns a miss back, or shows the result
 static int cursor;
 
@@ -222,9 +222,8 @@ static void result_cb(lv_timer_t *t)
         settings_save();
     }
     ESP_LOGI(TAG, "Found them all in %d tries, best %d", p.tries, settings_pairs_best());
-    lv_label_set_text_fmt(panel, "%s\n%d tries\nBest %d\n\nClick to play again\nHold for the list",
-                          record ? "New best!" : "All found!", p.tries, settings_pairs_best());
-    lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
+    game_menu("Play again", "%s\n%d tries\nBest %d", record ? "New best!" : "All found!", p.tries,
+              settings_pairs_best());
 }
 
 static void new_game(void)
@@ -232,8 +231,14 @@ static void new_game(void)
     cancel_later();
     pairs_start(&p, esp_random());
     cursor = 0;
-    lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
     draw();
+}
+
+static void go_on(void)
+{
+    if (p.pairs_left == 0 && later == NULL) {  // not while the finished board is showing
+        new_game();
+    }
 }
 
 static void pick(int tile)
@@ -263,14 +268,9 @@ static void pick(int tile)
 
 static void touch_cb(lv_event_t *e)
 {
-    if (lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) {
+    if (!game_menu_open()) {
         pick((int)(intptr_t)lv_event_get_user_data(e));
     }
-}
-
-static void panel_touch_cb(lv_event_t *e)
-{
-    new_game();
 }
 
 static void start(lv_obj_t *parent)
@@ -297,9 +297,6 @@ static void start(lv_obj_t *parent)
     lv_obj_set_style_text_color(count, COLOR_DIM, 0);
     lv_obj_align(count, LV_ALIGN_TOP_MID, 0, 22);
 
-    panel = game_panel(parent);
-    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(panel, panel_touch_cb, LV_EVENT_CLICKED, NULL);
     new_game();
 }
 
@@ -308,22 +305,18 @@ static void stop(void)
     cancel_later();
 }
 
-static bool on_input(input_event_t ev)
+static void on_input(input_event_t ev)
 {
     if (ev == INPUT_LONG_PRESS) {
-        return false;
-    }
-    if (p.pairs_left == 0) {
-        if (ev == INPUT_CLICK && !lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) {
-            new_game();
-        }
+        game_menu("Play", "Paused");
+    } else if (p.pairs_left == 0) {
+        return;
     } else if (ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) {
         cursor = pairs_next(&p, cursor, ev == INPUT_ROTATE_RIGHT ? 1 : -1);
         draw();
     } else if (ev == INPUT_CLICK) {
         pick(cursor);
     }
-    return true;
 }
 
 static void best(char *buf, size_t n)
@@ -336,10 +329,12 @@ static void best(char *buf, size_t n)
 const game_t game_pairs = {
     .name = "Animal Pairs",
     .about = "Find the matching animals",
+    .how = "Tap a tile to turn it over,\nor turn to choose and click.\nFind all the pairs in as\nfew tries as you can.\nHold to pause.",
     .icon = ICON_PAW,
     .color = 0x4DB6AC,
     .best = best,
     .start = start,
     .stop = stop,
     .on_input = on_input,
+    .go_on = go_on,
 };

@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.5)
 
-# Only main and what it needs are built. Wi-Fi and the HTTP API are listed
-# here because nothing else in the build pulls them in.
-set(COMPONENTS main esp_wifi esp_netif esp_event nvs_flash esp_http_server esp_http_client json)
+# Only main and what it needs are built. Wi-Fi, Bluetooth (for the Bluetooth
+# app) and the HTTP API are listed here because nothing else pulls them in.
+set(COMPONENTS main esp_wifi esp_netif esp_event nvs_flash esp_http_server esp_http_client json bt)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 # Give LVGL its memory pool from PSRAM rather than a fixed block of internal

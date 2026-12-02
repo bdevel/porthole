@@ -98,6 +98,30 @@ CONFIG_LV_USE_LARGE_COORD=y
 # Build for speed. The default is for debugging, and drawing is far slower
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 
+# The list in Bluetooth
+CONFIG_LV_FONT_MONTSERRAT_16=y
+
 # Big words in Books
 CONFIG_LV_FONT_MONTSERRAT_36=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+
+# Bluetooth, only to listen for other devices: no connections or advertising.
+# Its memory comes from PSRAM where it can, as internal RAM is short. Security
+# is not used, but with it off this version of NimBLE did not build.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=n
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=y
+CONFIG_BT_NIMBLE_NVS_PERSIST=n
+CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
+CONFIG_BT_CTRL_TX_ANTENNA_INDEX_1=y
+CONFIG_BT_CTRL_RX_ANTENNA_INDEX_1=y
+# One job at a time (scanning), and no list for leaving out repeats, which it
+# does not want: every report is a reading of strength.
+CONFIG_BT_CTRL_BLE_MAX_ACT=1
+# CONFIG_BT_CTRL_BLE_SCAN_DUPL is not set

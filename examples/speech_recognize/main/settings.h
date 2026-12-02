@@ -34,6 +34,8 @@ int settings_herd_best(void);       // best score in Sheepdog
 void settings_set_herd_best(int score);
 int settings_nectar_best(void);     // best score in Hummingbird
 void settings_set_nectar_best(int score);
+int settings_geode_best(void);      // best score in Geode
+void settings_set_geode_best(int score);
 bool settings_book_scroll(void);    // reading by scrolling, not one word at a time
 void settings_set_book_scroll(bool scroll);
 int settings_book_wpm(void);        // reading speed, in words a minute

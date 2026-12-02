@@ -22,6 +22,7 @@
 #include "audio_fx.h"
 #include "alarm.h"
 #include "sparkle.h"
+#include "animal.h"
 
 static const char *TAG = "sounds";
 
@@ -38,6 +39,7 @@ typedef struct {
     float amp;        // 0 to 1
     uint8_t volume;   // speaker volume for this note, 0 keeps the current one
     const char *label;
+    const animal_t *animal;  // an animal instead of a tone
 } note_t;
 
 typedef struct {
@@ -48,8 +50,9 @@ typedef struct {
 } sound_t;
 
 #define N(...) ((const note_t[]){ __VA_ARGS__ })
-#define REST(ms) { 0, 0, ms, W_SINE, 0, 0, NULL }
-#define T(f0, f1, ms, wave, amp) { f0, f1, ms, wave, amp, 0, NULL }
+#define REST(ms) { 0, 0, ms, W_SINE, 0, 0, NULL, NULL }
+#define T(f0, f1, ms, wave, amp) { f0, f1, ms, wave, amp, 0, NULL, NULL }
+#define V(v) { .animal = &(v) }
 #define SOUND(name, group, ...) { name, group, N(__VA_ARGS__), sizeof(N(__VA_ARGS__)) / sizeof(note_t) }
 
 // Musical notes used by the alerts
@@ -62,48 +65,107 @@ typedef struct {
 #define C6 1046.5f
 #define E6 1318.5f
 
+// The loudest parts are from 700 Hz to 3 kHz, as the speaker is weak below that.
+static const animal_t ewe = {
+    .ms = 820, .pitch = { 235, 262, 205 }, .breath = 0.10f,
+    .shake_hz = 8.2f, .shake_pitch = 0.055f, .shake_level = 0.62f,
+    .open_ms = 110, .shut = { 320, 1050, 2300 }, .open = { 820, 1750, 2700 },
+    .rise_ms = 35, .fall_ms = 200, .level = 1.9f,
+};
+static const animal_t lamb = {
+    .ms = 560, .pitch = { 410, 500, 395 }, .breath = 0.08f,
+    .shake_hz = 10.5f, .shake_pitch = 0.06f, .shake_level = 0.55f,
+    .open_ms = 80, .shut = { 420, 1300, 2700 }, .open = { 1000, 2100, 3300 },
+    .rise_ms = 25, .fall_ms = 150, .level = 1.2f,
+};
+static const animal_t woof = {
+    .ms = 170, .pitch = { 330, 430, 190 }, .breath = 0.22f,
+    .open_ms = 60, .shut = { 450, 1000, 2200 }, .open = { 900, 1450, 2600 },
+    .rise_ms = 6, .fall_ms = 95, .level = 1.7f,
+};
+static const animal_t howl = {
+    .ms = 1900, .pitch = { 300, 590, 400 }, .breath = 0.05f,
+    .shake_hz = 4.5f, .shake_pitch = 0.012f, .shake_level = 0.12f,
+    .open_ms = 700, .shut = { 420, 900, 2300 }, .open = { 640, 1180, 2500 },
+    .rise_ms = 180, .fall_ms = 700, .level = 0.9f,
+};
+static const animal_t grunt = {
+    .ms = 130, .pitch = { 120, 165, 105 }, .breath = 0.35f,
+    .shake_hz = 34, .shake_pitch = 0.05f, .shake_level = 0.6f,
+    .open_ms = 60, .shut = { 450, 1200, 2300 }, .open = { 750, 1500, 2500 },
+    .rise_ms = 10, .fall_ms = 60, .level = 2.2f,
+};
+static const animal_t squeal = {
+    .ms = 260, .pitch = { 190, 420, 300 }, .breath = 0.30f,
+    .shake_hz = 30, .shake_pitch = 0.04f, .shake_level = 0.4f,
+    .open_ms = 120, .shut = { 500, 1300, 2400 }, .open = { 950, 1900, 2900 },
+    .rise_ms = 12, .fall_ms = 110, .level = 1.8f,
+};
+static const animal_t bok = {
+    .ms = 65, .pitch = { 430, 520, 380 }, .breath = 0.12f,
+    .open_ms = 30, .shut = { 700, 1500, 2800 }, .open = { 1000, 1900, 3200 },
+    .rise_ms = 5, .fall_ms = 35, .level = 1.6f,
+};
+static const animal_t gawk = {
+    .ms = 260, .pitch = { 480, 900, 640 }, .breath = 0.16f,
+    .shake_hz = 22, .shake_pitch = 0.03f, .shake_level = 0.25f,
+    .open_ms = 90, .shut = { 800, 1600, 2900 }, .open = { 1300, 2300, 3500 },
+    .rise_ms = 8, .fall_ms = 120, .level = 1.5f,
+};
+static const animal_t crunch = {
+    .ms = 380, .pitch = { 120, 90, 60 }, .breath = 0.9f,
+    .shake_hz = 27, .shake_level = 0.5f,
+    .open_ms = 300, .shut = { 900, 2000, 3800 }, .open = { 300, 900, 2000 },
+    .rise_ms = 2, .fall_ms = 300, .level = 7.0f,
+};
+static const animal_t swish = {  // all breath, so it has no pitch
+    .ms = 190, .pitch = { 200, 200, 200 }, .breath = 1.0f,
+    .open_ms = 190, .shut = { 2600, 3600, 5200 }, .open = { 900, 1500, 2400 },
+    .rise_ms = 45, .fall_ms = 130, .level = 2.2f,
+};
+
 static const sound_t sounds[] = {
     SOUND("Sweep", "Speaker test",
-          { 60, 16000, 8000, W_SINE, 0.7f, 0, "60 Hz to 16 kHz" }),
+          { 60, 16000, 8000, W_SINE, 0.7f, 0, "60 Hz to 16 kHz", NULL }),
     SOUND("Tone ladder", "Speaker test",
-          { 100, 100, 700, W_SINE, 0.7f, 0, "100 Hz" }, REST(150),
-          { 250, 250, 700, W_SINE, 0.7f, 0, "250 Hz" }, REST(150),
-          { 500, 500, 700, W_SINE, 0.7f, 0, "500 Hz" }, REST(150),
-          { 1000, 1000, 700, W_SINE, 0.7f, 0, "1 kHz" }, REST(150),
-          { 2000, 2000, 700, W_SINE, 0.7f, 0, "2 kHz" }, REST(150),
-          { 4000, 4000, 700, W_SINE, 0.7f, 0, "4 kHz" }, REST(150),
-          { 8000, 8000, 700, W_SINE, 0.7f, 0, "8 kHz" }, REST(150),
-          { 9000, 9000, 700, W_SINE, 0.7f, 0, "9 kHz" }, REST(150),
-          { 10000, 10000, 700, W_SINE, 0.7f, 0, "10 kHz" }, REST(150),
-          { 11000, 11000, 700, W_SINE, 0.7f, 0, "11 kHz" }, REST(150),
-          { 12000, 12000, 700, W_SINE, 0.7f, 0, "12 kHz" }, REST(150),
-          { 13000, 13000, 700, W_SINE, 0.7f, 0, "13 kHz" }, REST(150),
-          { 14000, 14000, 700, W_SINE, 0.7f, 0, "14 kHz" }, REST(150),
-          { 15000, 15000, 700, W_SINE, 0.7f, 0, "15 kHz" }, REST(150),
-          { 16000, 16000, 700, W_SINE, 0.7f, 0, "16 kHz" }),
+          { 100, 100, 700, W_SINE, 0.7f, 0, "100 Hz", NULL }, REST(150),
+          { 250, 250, 700, W_SINE, 0.7f, 0, "250 Hz", NULL }, REST(150),
+          { 500, 500, 700, W_SINE, 0.7f, 0, "500 Hz", NULL }, REST(150),
+          { 1000, 1000, 700, W_SINE, 0.7f, 0, "1 kHz", NULL }, REST(150),
+          { 2000, 2000, 700, W_SINE, 0.7f, 0, "2 kHz", NULL }, REST(150),
+          { 4000, 4000, 700, W_SINE, 0.7f, 0, "4 kHz", NULL }, REST(150),
+          { 8000, 8000, 700, W_SINE, 0.7f, 0, "8 kHz", NULL }, REST(150),
+          { 9000, 9000, 700, W_SINE, 0.7f, 0, "9 kHz", NULL }, REST(150),
+          { 10000, 10000, 700, W_SINE, 0.7f, 0, "10 kHz", NULL }, REST(150),
+          { 11000, 11000, 700, W_SINE, 0.7f, 0, "11 kHz", NULL }, REST(150),
+          { 12000, 12000, 700, W_SINE, 0.7f, 0, "12 kHz", NULL }, REST(150),
+          { 13000, 13000, 700, W_SINE, 0.7f, 0, "13 kHz", NULL }, REST(150),
+          { 14000, 14000, 700, W_SINE, 0.7f, 0, "14 kHz", NULL }, REST(150),
+          { 15000, 15000, 700, W_SINE, 0.7f, 0, "15 kHz", NULL }, REST(150),
+          { 16000, 16000, 700, W_SINE, 0.7f, 0, "16 kHz", NULL }),
     SOUND("Volume steps", "Speaker test",
-          { 1000, 1000, 600, W_SINE, 0.7f, 20, "Volume 20" }, REST(200),
-          { 1000, 1000, 600, W_SINE, 0.7f, 40, "Volume 40" }, REST(200),
-          { 1000, 1000, 600, W_SINE, 0.7f, 60, "Volume 60" }, REST(200),
-          { 1000, 1000, 600, W_SINE, 0.7f, 80, "Volume 80" }, REST(200),
-          { 1000, 1000, 600, W_SINE, 0.7f, 95, "Volume 95" }, REST(200),
-          { 1000, 1000, 600, W_SINE, 0.7f, 100, "Volume 100" }),
+          { 1000, 1000, 600, W_SINE, 0.7f, 20, "Volume 20", NULL }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 40, "Volume 40", NULL }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 60, "Volume 60", NULL }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 80, "Volume 80", NULL }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 95, "Volume 95", NULL }, REST(200),
+          { 1000, 1000, 600, W_SINE, 0.7f, 100, "Volume 100", NULL }),
     // Every step has the same strength, so any change in loudness is the
     // speaker itself. The loudest steps are the best pitches for alerts.
     SOUND("Loudness by pitch", "Speaker test",
-          { 300, 300, 450, W_SINE, 0.8f, 0, "300 Hz, same strength" }, REST(150),
-          { 500, 500, 450, W_SINE, 0.8f, 0, "500 Hz, same strength" }, REST(150),
-          { 700, 700, 450, W_SINE, 0.8f, 0, "700 Hz, same strength" }, REST(150),
-          { 1000, 1000, 450, W_SINE, 0.8f, 0, "1 kHz, same strength" }, REST(150),
-          { 1500, 1500, 450, W_SINE, 0.8f, 0, "1.5 kHz, same strength" }, REST(150),
-          { 2000, 2000, 450, W_SINE, 0.8f, 0, "2 kHz, same strength" }, REST(150),
-          { 2500, 2500, 450, W_SINE, 0.8f, 0, "2.5 kHz, same strength" }, REST(150),
-          { 3000, 3000, 450, W_SINE, 0.8f, 0, "3 kHz, same strength" }, REST(150),
-          { 3500, 3500, 450, W_SINE, 0.8f, 0, "3.5 kHz, same strength" }, REST(150),
-          { 4000, 4000, 450, W_SINE, 0.8f, 0, "4 kHz, same strength" }, REST(150),
-          { 5000, 5000, 450, W_SINE, 0.8f, 0, "5 kHz, same strength" }, REST(150),
-          { 6000, 6000, 450, W_SINE, 0.8f, 0, "6 kHz, same strength" }, REST(150),
-          { 8000, 8000, 450, W_SINE, 0.8f, 0, "8 kHz, same strength" }),
+          { 300, 300, 450, W_SINE, 0.8f, 0, "300 Hz, same strength", NULL }, REST(150),
+          { 500, 500, 450, W_SINE, 0.8f, 0, "500 Hz, same strength", NULL }, REST(150),
+          { 700, 700, 450, W_SINE, 0.8f, 0, "700 Hz, same strength", NULL }, REST(150),
+          { 1000, 1000, 450, W_SINE, 0.8f, 0, "1 kHz, same strength", NULL }, REST(150),
+          { 1500, 1500, 450, W_SINE, 0.8f, 0, "1.5 kHz, same strength", NULL }, REST(150),
+          { 2000, 2000, 450, W_SINE, 0.8f, 0, "2 kHz, same strength", NULL }, REST(150),
+          { 2500, 2500, 450, W_SINE, 0.8f, 0, "2.5 kHz, same strength", NULL }, REST(150),
+          { 3000, 3000, 450, W_SINE, 0.8f, 0, "3 kHz, same strength", NULL }, REST(150),
+          { 3500, 3500, 450, W_SINE, 0.8f, 0, "3.5 kHz, same strength", NULL }, REST(150),
+          { 4000, 4000, 450, W_SINE, 0.8f, 0, "4 kHz, same strength", NULL }, REST(150),
+          { 5000, 5000, 450, W_SINE, 0.8f, 0, "5 kHz, same strength", NULL }, REST(150),
+          { 6000, 6000, 450, W_SINE, 0.8f, 0, "6 kHz, same strength", NULL }, REST(150),
+          { 8000, 8000, 450, W_SINE, 0.8f, 0, "8 kHz, same strength", NULL }),
     SOUND("Chime", "Alert",
           T(E5, E5, 350, W_BELL, 0.8f), T(A5, A5, 700, W_BELL, 0.8f)),
     SOUND("Success", "Alert",
@@ -129,19 +191,36 @@ static const sound_t sounds[] = {
     SOUND("Stop listening", "Alert",
           T(1400, 700, 160, W_SINE, 0.8f)),
     SOUND("Crash", "Game",
-          T(420, 90, 260, W_BUZZ, 0.8f), T(90, 50, 160, W_BUZZ, 0.6f)),
-    SOUND("Woof", "Game",
-          T(360, 190, 80, W_BUZZ, 0.8f), T(190, 150, 50, W_BUZZ, 0.5f)),
-    SOUND("Baa", "Game",
-          T(470, 455, 60, W_BUZZ, 0.5f), T(415, 425, 45, W_BUZZ, 0.5f), T(455, 440, 45, W_BUZZ, 0.5f),
-          T(405, 415, 45, W_BUZZ, 0.5f), T(445, 430, 45, W_BUZZ, 0.5f), T(400, 405, 45, W_BUZZ, 0.45f),
-          T(430, 415, 45, W_BUZZ, 0.4f), T(390, 380, 70, W_BUZZ, 0.35f)),
-    SOUND("Howl", "Game",
-          T(380, 640, 450, W_SINE, 0.5f), T(640, 660, 500, W_SINE, 0.5f), T(660, 430, 650, W_SINE, 0.4f)),
+          V(crunch), T(1240, 1190, 70, W_BELL, 0.5f), T(870, 820, 160, W_BELL, 0.45f)),
+    SOUND("Slip", "Game", V(swish)),
+    SOUND("Coin", "Game",
+          T(1760, 1760, 60, W_BELL, 0.6f), T(2217, 2217, 260, W_BELL, 0.6f)),
+    SOUND("Woof", "Game", V(woof)),
+    SOUND("Baa", "Game", V(ewe)),
+    SOUND("Lamb", "Game", V(lamb)),
+    SOUND("Cluck", "Game", V(bok), REST(50), V(bok), REST(60), V(gawk)),
+    SOUND("Oink", "Game", V(grunt), REST(45), V(grunt), REST(55), V(squeal)),
+    SOUND("Howl", "Game", V(howl)),
+    SOUND("Crystal", "Game",
+          T(1568, 1568, 70, W_BELL, 0.6f), T(2093, 2093, 70, W_BELL, 0.6f), T(3136, 3136, 260, W_BELL, 0.5f)),
+    SOUND("Settle", "Game",
+          T(1568, 1568, 110, W_BELL, 0.45f), T(1319, 1319, 110, W_BELL, 0.45f), T(1047, 1047, 420, W_BELL, 0.45f)),
+    SOUND("Spark", "Game",
+          T(3200, 900, 130, W_SINE, 0.5f), T(1800, 3600, 160, W_SINE, 0.4f)),
     SOUND("Bonk", "Game",
           T(330, 560, 80, W_SINE, 0.7f), T(560, 260, 130, W_SINE, 0.6f)),
+    // Hummingbirds: short, sharp and very high.
     SOUND("Chirp", "Game",
-          T(1500, 2600, 60, W_SINE, 0.5f), REST(25), T(1900, 3000, 70, W_SINE, 0.5f)),
+          T(7200, 4800, 26, W_SINE, 0.7f), REST(38), T(7400, 4900, 26, W_SINE, 0.7f), REST(30),
+          T(5000, 7600, 34, W_SINE, 0.7f)),
+    SOUND("Tweet", "Game",
+          T(5200, 7800, 22, W_SINE, 0.7f), T(7800, 5600, 24, W_SINE, 0.7f), REST(46),
+          T(5400, 8000, 22, W_SINE, 0.7f), T(8000, 5200, 30, W_SINE, 0.7f)),
+    SOUND("Chitter", "Game",
+          T(6900, 5000, 16, W_SINE, 0.7f), REST(22), T(6700, 4900, 16, W_SINE, 0.7f), REST(20),
+          T(6900, 5000, 16, W_SINE, 0.7f), REST(18), T(7100, 5100, 16, W_SINE, 0.7f), REST(16),
+          T(7300, 5200, 16, W_SINE, 0.7f), REST(14), T(7500, 5300, 16, W_SINE, 0.7f), REST(14),
+          T(7700, 5400, 16, W_SINE, 0.7f), REST(14), T(7900, 5000, 40, W_SINE, 0.7f)),
     SOUND("Low battery", "Alert",
           T(C6, C6, 200, W_SINE, 0.7f), T(A5, A5, 200, W_SINE, 0.7f), T(F5, F5, 400, W_SINE, 0.7f)),
 };
@@ -165,6 +244,7 @@ static const int16_t *volatile pcm_playing;
 static const int16_t *volatile pcm_queued;
 static volatile bool stop_requested;
 static volatile bool playing;
+static volatile bool playing_game;   // a game's sound, which another one can cut off
 static const char *volatile now_label;
 
 /* UI */
@@ -196,8 +276,35 @@ static float wave_sample(wave_t w, float phase)
     }
 }
 
+// Fades a block out if it is the last one, so stopping early does not click.
+static void write_chunk(int16_t *buf, int n)
+{
+    for (int k = 0; stop_requested && k < n; k++) {
+        buf[k] = buf[k] * (n - k) / n;
+    }
+    size_t done = 0;
+    bsp_i2s_write(buf, n * sizeof(int16_t), &done, 0);
+}
+
+static void play_animal(const animal_t *v, int16_t *buf)
+{
+    static animal_run_t run;
+    animal_start(&run, v, RATE);
+    while (!stop_requested) {
+        int n = animal_run(&run, buf, CHUNK);
+        if (n == 0) {
+            return;
+        }
+        write_chunk(buf, n);
+    }
+}
+
 static void play_note(const note_t *n, int16_t *buf)
 {
+    if (n->animal) {
+        play_animal(n->animal, buf);
+        return;
+    }
     if (n->volume) {
         set_volume(n->volume);
     }
@@ -233,8 +340,7 @@ static void play_note(const note_t *n, int16_t *buf)
             }
             buf[k] = (int16_t)(v * 32000);
         }
-        size_t done = 0;
-        bsp_i2s_write(buf, k * sizeof(int16_t), &done, 0);
+        write_chunk(buf, k);
     }
 }
 
@@ -439,6 +545,7 @@ static void sound_task(void *arg)
             continue;
         }
         const sound_t *s = &sounds[job.sound];
+        playing_game = strcmp(s->group, "Game") == 0;
         ESP_LOGI(TAG, "Playing %s at volume %d", s->name, settings_volume());
         if (bsp_codec_set_fs(RATE, 16, 1) != ESP_OK) {
             ESP_LOGE(TAG, "Codec does not accept %d Hz", RATE);
@@ -454,6 +561,7 @@ static void sound_task(void *arg)
         }
         play_note(&(note_t)REST(60), buf);
         bsp_codec_dev_stop();
+        playing_game = false;
         playing = false;
     }
 }
@@ -508,8 +616,8 @@ static void enter(lv_obj_t *scr)
     lv_obj_align(hint, LV_ALIGN_CENTER, 0, 115);
 
     lv_obj_t *back = lv_label_create(scr);
-    lv_label_set_text(back, "Double click for home");
-    lv_obj_set_style_text_color(back, COLOR_TRACK, 0);
+    lv_label_set_text(back, EXIT_HINT);
+    lv_obj_set_style_text_color(back, COLOR_DIM, 0);
     lv_obj_align(back, LV_ALIGN_BOTTOM_MID, 0, -40);
 
     ui_alive = true;
@@ -604,6 +712,14 @@ bool sounds_play_named(const char *name)
     return false;
 }
 
+bool sounds_play_now(const char *name)
+{
+    if (playing_game) {
+        stop_requested = true;
+    }
+    return sounds_play_named(name);
+}
+
 static bool play_buffer(job_t job)
 {
     if (job.pcm == NULL || recorder_busy()) {
@@ -656,6 +772,11 @@ void sounds_play_timer(void)
             return;
         }
     }
+}
+
+bool sounds_playing(void)
+{
+    return playing || sounds_clip_active();
 }
 
 bool sounds_clip_active(void)

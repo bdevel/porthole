@@ -38,7 +38,8 @@ import wave
 MAX_TEXT = 5900  # bytes, a little under what the Watcher keeps (MSG_TEXT_LEN)
 
 SOUNDS = ["none", "notification", "chime", "success", "error", "timer done",
-          "alarm", "wake up", "start listening", "stop listening", "crash", "woof", "baa", "howl", "bonk", "chirp",
+          "alarm", "wake up", "start listening", "stop listening", "crash", "woof", "baa", "howl", "bonk", "chirp", "crystal", "spark",
+          "cluck", "oink", "lamb", "tweet", "chitter", "coin", "slip", "settle",
           "low battery"]
 
 

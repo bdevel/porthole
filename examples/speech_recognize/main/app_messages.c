@@ -415,6 +415,7 @@ static void enter(lv_obj_t *scr)
     screen = scr;
     feed = NULL;
     if (count == 0) {
+        lv_obj_align(app_status_create(scr), LV_ALIGN_TOP_MID, 0, 28);
         lv_obj_t *icon = icon_obj_create(scr, 140, ICON_MESSAGE, COLOR_DIM);
         lv_obj_align(icon, LV_ALIGN_CENTER, 0, -60);
         lv_obj_t *l = label(scr, FONT_TITLE, COLOR_TEXT);
@@ -456,6 +457,13 @@ static void enter(lv_obj_t *scr)
     lv_obj_set_style_pad_hor(counter, 10, 0);
     lv_obj_set_style_radius(counter, 10, 0);
     lv_obj_align(counter, LV_ALIGN_BOTTOM_MID, 0, -22);
+
+    lv_obj_t *status = app_status_create(scr);  // over the messages
+    lv_obj_set_style_bg_color(status, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(status, LV_OPA_70, 0);
+    lv_obj_set_style_pad_hor(status, 10, 0);
+    lv_obj_set_style_radius(status, 10, 0);
+    lv_obj_align(status, LV_ALIGN_TOP_MID, 0, 28);
 
     ui_alive = true;
     build_feed();

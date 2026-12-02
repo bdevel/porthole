@@ -1,6 +1,6 @@
-// Settings: turn to choose a row, click to change it. Volume, light and screen
-// brightness are saved to the SD card. Restart and Power off ask for a second
-// click to confirm.
+// Settings: turn to choose a row. For volume, light and screen brightness, click
+// to edit, turn to change it, and click again to save it to the SD card. Restart
+// and Power off ask for a second click to confirm.
 
 #include <stdio.h>
 #include <string.h>
@@ -21,15 +21,17 @@ typedef enum { S_VOLUME, S_LIGHT, S_SCREEN, S_WIFI, S_BATTERY, S_RESTART, S_POWE
 static const char *names[S_COUNT] = {
     "Volume", "Light", "Screen", "Wi-Fi", "Battery", "Restart", "Power off",
 };
-static const int volumes[] = { 25, 50, 75, 95, 100 };
+#define VOLUME_STEP (5)
+#define HEAR_MS     (350)  // plays the new volume once it has stopped changing
 static const int lights[] = { 0, 5, 10, 25, 50, 100 };
 static const int screens[] = { 5, 10, 20, 40, 60, 80, 100 };
 
 static int sel;
+static bool editing;                // turning changes the value instead of the row
 static item_t confirming = S_COUNT;  // Restart or Power off waiting for a second click
 static const char *notice;          // a one off message in place of a value
 static lv_obj_t *row_box[ROWS], *row_name[ROWS], *row_value[ROWS], *hint;
-static lv_timer_t *refresh_timer, *preview_timer;
+static lv_timer_t *refresh_timer, *preview_timer, *hear_timer;
 
 bool power_on_usb(void)
 {
@@ -71,30 +73,80 @@ static void draw(void)
         }
         lv_obj_clear_flag(row_box[r], LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_bg_opa(row_box[r], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(row_box[r], on && editing ? COLOR_AMBER : COLOR_TEXT, 0);
         lv_color_t fg = on ? lv_color_black() : COLOR_TEXT;
         lv_obj_set_style_text_color(row_name[r], fg, 0);
         lv_obj_set_style_text_color(row_value[r], on ? lv_color_black() : COLOR_DIM, 0);
         lv_label_set_text(row_name[r], names[i]);
         char v[40];
         value_of(i, v, sizeof(v));
-        lv_label_set_text(row_value[r], v);
-    }
-}
-
-static int next_in(const int *steps, int count, int current)
-{
-    for (int i = 0; i < count; i++) {
-        if (steps[i] > current) {
-            return steps[i];
+        if (on && editing) {
+            lv_label_set_text_fmt(row_value[r], LV_SYMBOL_LEFT "  %s  " LV_SYMBOL_RIGHT, v);
+        } else {
+            lv_label_set_text(row_value[r], v);
         }
     }
-    return steps[0];  // wrap around
+    lv_label_set_text(hint, editing ? "Turn to change, click to save\n" EXIT_HINT
+                            : sel <= S_SCREEN ? "Turn to choose, click to edit\n" EXIT_HINT
+                            : sel >= S_RESTART ? "Turn to choose, click to select\n" EXIT_HINT
+                                             : "Turn to choose\n" EXIT_HINT);
+}
+
+// The next value up or down, or the same one at the end. The value may be
+// between two steps.
+static int step_in(const int *steps, int count, int current, int dir)
+{
+    for (int i = 0; i < count; i++) {
+        int at = dir > 0 ? i : count - 1 - i;
+        if (dir > 0 ? steps[at] > current : steps[at] < current) {
+            return steps[at];
+        }
+    }
+    return current;
 }
 
 static void preview_done(lv_timer_t *t)
 {
     preview_timer = NULL;
     messages_refresh_light();  // back to what the messages want shown
+}
+
+static void hear_cb(lv_timer_t *t)
+{
+    hear_timer = NULL;
+    sounds_play_named("Notification");
+}
+
+static void change(int dir)
+{
+    if (sel == S_VOLUME) {
+        settings_set_volume(settings_volume() + dir * VOLUME_STEP);
+        if (hear_timer) {
+            lv_timer_reset(hear_timer);
+        } else {
+            hear_timer = lv_timer_create(hear_cb, HEAR_MS, NULL);
+            lv_timer_set_repeat_count(hear_timer, 1);
+        }
+    } else if (sel == S_LIGHT) {
+        settings_set_light(step_in(lights, sizeof(lights) / sizeof(lights[0]), settings_light(), dir));
+        led_show(0xFFFFFF);  // see the new level for a moment
+        if (preview_timer) {
+            lv_timer_reset(preview_timer);
+        } else {
+            preview_timer = lv_timer_create(preview_done, 1500, NULL);
+            lv_timer_set_repeat_count(preview_timer, 1);
+        }
+    } else if (sel == S_SCREEN) {
+        settings_set_screen(step_in(screens, sizeof(screens) / sizeof(screens[0]), settings_screen(), dir));
+    }
+}
+
+static void stop_editing(void)
+{
+    if (editing) {
+        editing = false;
+        settings_save();
+    }
 }
 
 static void refresh_cb(lv_timer_t *t)
@@ -105,6 +157,7 @@ static void refresh_cb(lv_timer_t *t)
 static void enter(lv_obj_t *scr)
 {
     sel = 0;
+    editing = false;
     confirming = S_COUNT;
     notice = NULL;
 
@@ -133,8 +186,8 @@ static void enter(lv_obj_t *scr)
 
     hint = lv_label_create(scr);
     lv_obj_set_style_text_color(hint, COLOR_DIM, 0);
-    lv_label_set_text(hint, "Turn to choose, click to change");
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -42);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -30);
 
     draw();
     refresh_timer = lv_timer_create(refresh_cb, 2000, NULL);
@@ -142,7 +195,12 @@ static void enter(lv_obj_t *scr)
 
 static void leave(void)
 {
+    stop_editing();  // leaving keeps the change too
     lv_timer_del(refresh_timer);
+    if (hear_timer) {
+        lv_timer_del(hear_timer);
+        hear_timer = NULL;
+    }
     if (preview_timer) {
         lv_timer_del(preview_timer);
         preview_timer = NULL;
@@ -154,7 +212,9 @@ static void on_input(input_event_t ev)
 {
     if (ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) {
         int d = ev == INPUT_ROTATE_RIGHT ? 1 : -1;
-        if (sel + d >= 0 && sel + d < S_COUNT) {
+        if (editing) {
+            change(d);
+        } else if (sel + d >= 0 && sel + d < S_COUNT) {
             sel += d;
         }
         confirming = S_COUNT;
@@ -168,24 +228,13 @@ static void on_input(input_event_t ev)
     notice = NULL;
     switch (sel) {
     case S_VOLUME:
-        settings_set_volume(next_in(volumes, 5, settings_volume()));
-        settings_save();
-        sounds_play_named("Notification");  // hear the new level
-        break;
     case S_LIGHT:
-        settings_set_light(next_in(lights, 6, settings_light()));
-        settings_save();
-        led_show(0xFFFFFF);  // see the new level for a moment
-        if (preview_timer) {
-            lv_timer_reset(preview_timer);
-        } else {
-            preview_timer = lv_timer_create(preview_done, 1500, NULL);
-            lv_timer_set_repeat_count(preview_timer, 1);
-        }
-        break;
     case S_SCREEN:
-        settings_set_screen(next_in(screens, sizeof(screens) / sizeof(screens[0]), settings_screen()));
-        settings_save();
+        if (editing) {
+            stop_editing();
+        } else {
+            editing = true;
+        }
         break;
     case S_RESTART:
         if (confirming != S_RESTART) {

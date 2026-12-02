@@ -163,7 +163,7 @@ static void apply_state(const char *message)
     case REC_ERROR:     t = "Problem";   h = "";                  ic = ICON_STOP;   break;
     default:
         t = "Ready";
-        h = rec_count ? "Hold to record, click to play" : "Hold the knob to record";
+        h = rec_count ? "Hold to record, click to play\n" EXIT_HINT : "Hold the knob to record\n" EXIT_HINT;
         ic = ICON_STOP;
         break;
     }
@@ -241,7 +241,8 @@ static void enter(lv_obj_t *scr)
 
     hint = lv_label_create(scr);
     lv_obj_set_style_text_color(hint, COLOR_DIM, 0);
-    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 12);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 16);
 
     for (int r = 0; r < LIST_ROWS; r++) {
         lv_obj_t *row = lv_label_create(scr);
