@@ -22,6 +22,7 @@
 #include "mbedtls/base64.h"
 #include "sensecap-watcher.h"
 #include "api.h"
+#include "wifi_setup.h"
 #include "apps.h"
 #include "book_store.h"
 #include "messages.h"
@@ -802,6 +803,7 @@ void api_start(void)
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 15;
+    cfg.max_uri_handlers = 16;
     httpd_handle_t server = NULL;
     if (httpd_start(&server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "Could not start the HTTP server");
@@ -818,6 +820,7 @@ void api_start(void)
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         httpd_register_uri_handler(server, &routes[i]);
     }
+    wifi_setup_register(server);
     if (CONFIG_WATCHER_API_TOKEN[0] == '\0') {
         ESP_LOGW(TAG, "No API token set, every request will be refused. Run 'make wifi'.");
     }

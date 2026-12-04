@@ -125,3 +125,9 @@ CONFIG_BT_CTRL_RX_ANTENNA_INDEX_1=y
 # does not want: every report is a reading of strength.
 CONFIG_BT_CTRL_BLE_MAX_ACT=1
 # CONFIG_BT_CTRL_BLE_SCAN_DUPL is not set
+
+# HTTPS (for Gemini) keeps its buffers in PSRAM, as internal RAM is short.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# The QR code that sets up Wi-Fi from a phone
+CONFIG_LV_USE_QRCODE=y

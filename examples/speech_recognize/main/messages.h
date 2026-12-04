@@ -32,6 +32,12 @@ typedef struct {
 // banner over whatever app is open. Safe from any task. Returns the id.
 int messages_add(message_in_t *m, const char *sound);
 
+// For a voice that plays as it arrives: marks message id as the one playing
+// (so clicking it stops the voice), and later gives it the whole voice to keep
+// (it takes ownership of pcm). Safe from any task.
+void messages_voice_playing(int id);
+void messages_attach_voice(int id, int16_t *pcm, size_t samples, int rate);
+
 int messages_unread(void);
 int messages_count(void);
 

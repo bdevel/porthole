@@ -332,6 +332,31 @@ void icon_draw(lv_draw_ctx_t *ctx, const lv_area_t *area, icon_t icon, lv_color_
         lv_draw_line(ctx, &line, &down_right, &up_left);
         break;
     }
+    case ICON_LIGHTHOUSE: {
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.bg_color = c;
+        d.bg_opa = LV_OPA_COVER;
+        lv_coord_t base = cy + u * 88 / 100, top = cy - u * 30 / 100;
+        lv_point_t tower[4] = { { cx - u * 34 / 100, base }, { cx - u * 20 / 100, top },
+                                { cx + u * 20 / 100, top }, { cx + u * 34 / 100, base } };
+        lv_draw_polygon(ctx, &d, tower, 4);
+        for (int b = 0; b < 2; b++) {  // bands
+            lv_coord_t y = top + u * (22 + b * 40) / 100;
+            rect(ctx, lv_color_black(), cx - u * 40 / 100, y, cx + u * 40 / 100, y + u * 12 / 100, 0);
+        }
+        rect(ctx, c, cx - u * 30 / 100, top - u * 8 / 100, cx + u * 30 / 100, top, 0);     // gallery
+        rect(ctx, c, cx - u * 15 / 100, top - u * 34 / 100, cx + u * 15 / 100, top - u * 8 / 100, 0);  // lamp room
+        rect(ctx, lv_color_black(), cx - u * 8 / 100, top - u * 28 / 100, cx + u * 8 / 100, top - u * 14 / 100, 0);
+        triangle(ctx, c, (lv_point_t){ cx - u * 22 / 100, top - u * 34 / 100 }, (lv_point_t){ cx, top - u * 54 / 100 },
+                 (lv_point_t){ cx + u * 22 / 100, top - u * 34 / 100 });                   // roof
+        lv_coord_t ly = top - u * 21 / 100;
+        triangle(ctx, c, (lv_point_t){ cx + u * 22 / 100, ly }, (lv_point_t){ cx + u * 90 / 100, ly - u * 26 / 100 },
+                 (lv_point_t){ cx + u * 90 / 100, ly + u * 18 / 100 });                    // beams
+        triangle(ctx, c, (lv_point_t){ cx - u * 22 / 100, ly }, (lv_point_t){ cx - u * 90 / 100, ly - u * 26 / 100 },
+                 (lv_point_t){ cx - u * 90 / 100, ly + u * 18 / 100 });
+        break;
+    }
     case ICON_STOP:
     default: {
         lv_coord_t s = u * 55 / 100;

@@ -29,7 +29,7 @@ IDF = cd $(EXAMPLE_DIR) && \
 ESPTOOL = "$(IDF_PYTHON_ENV_PATH)/bin/esptool.py" --chip esp32s3
 
 .DEFAULT_GOAL := help
-.PHONY: help doctor ports build flash monitor menuconfig clean fullclean backup-nvs wifi timezone \
+.PHONY: _env help doctor ports build flash monitor menuconfig clean fullclean backup-nvs wifi gemini timezone \
 	_need-env _need-example _need-port
 
 help:
@@ -43,6 +43,7 @@ help:
 	@echo "  clean        remove build output (fullclean removes the build folder)"
 	@echo "  backup-nvs   save the factory NVS partition to $(BACKUP_DIR)/"
 	@echo "  wifi         set the Wi-Fi network and API token (kept out of git)"
+	@echo "  gemini       set a Gemini API key, to talk without the Mac (kept out of git)"
 	@echo "  timezone     give the Watcher this computer's time zone"
 	@echo ""
 	@echo "Settings (override with VAR=value):"
@@ -70,10 +71,10 @@ doctor:
 ports:
 	@ls /dev/cu.* 2>/dev/null | grep -v -E 'Bluetooth|debug-console' || echo "No serial ports found."
 
-build: _need-env _need-example
+build: _need-env _need-example _env
 	$(IDF) build
 
-flash: _need-env _need-example _need-port
+flash: _need-env _need-example _need-port _env
 	$(IDF) -p $(PORT) -b $(BAUD) flash
 
 monitor: _need-env _need-example _need-port
@@ -96,12 +97,19 @@ wifi: _need-example
 	@tools/set-wifi.sh $(EXAMPLE_DIR)
 	@tools/set-timezone.sh $(EXAMPLE_DIR)
 
+gemini: _need-example
+	@tools/set-gemini.sh $(EXAMPLE_DIR)
+
 timezone: _need-example
 	@tools/set-timezone.sh $(EXAMPLE_DIR)
 
 _need-env:
 	@[ -f "$(IDF_PATH)/export.sh" ] || { echo "ESP-IDF not found at $(IDF_PATH). Set IDF_PATH or see SETUP.md."; exit 1; }
 	@[ -x "$(IDF_PYTHON_ENV_PATH)/bin/python" ] || { echo "No ESP-IDF Python env found. Run $(IDF_PATH)/install.sh esp32s3."; exit 1; }
+
+# Copies settings such as GEMINI_API_KEY from .env into the example's sdkconfig.
+_env: _need-example
+	@python3 -I tools/apply-env.py $(EXAMPLE_DIR) .env
 
 _need-example:
 	@[ -d "$(EXAMPLE_DIR)" ] || { echo "No example named '$(EXAMPLE)'. Run 'make help' to list them."; exit 1; }

@@ -40,6 +40,8 @@
 #include "msg_store.h"
 #include "net.h"
 #include "bt_scan.h"
+#include "gemini.h"
+#include "wifi_store.h"
 #include "esp_wifi.h"
 
 static const char *TAG = "main";
@@ -77,6 +79,12 @@ static const char *TAG = "main";
 // 3 plays each radio station for 10 seconds.
 // 2 runs only the hold to talk test: once on Wi-Fi it opens Messages and holds
 // the knob for 6 seconds, so something can be said to the Watcher meanwhile.
+// 17 tries Gemini: speaks a sentence (without playing it), then sends a
+// recording made by the Mac's text to speech (http://<computer>:8799/clip.wav)
+// to be answered and to be translated. It uses no input or microphone.
+// 18 tries Wi-Fi setup without a phone: scans, turns the setup hotspot on and
+// off, tries a network that is not there, and checks it gets back home. It
+// logs no network names and uses no input.
 #define SELF_TEST (0)
 
 static void log_memory(const char *when);
@@ -135,7 +143,7 @@ static void self_test(void)
     app_manager_inject(INPUT_CLICK);
     wait_ms(1500);
     ESP_LOGI(TAG, "Self test: settings, scroll through the rows");
-    app_manager_open(12);
+    app_manager_open(13);
     for (int i = 0; i < 6; i++) {
         wait_ms(300);
         app_manager_inject(INPUT_ROTATE_RIGHT);
@@ -1887,6 +1895,226 @@ static void wifi_test(void)
     ESP_LOGI(TAG, "Wi-Fi test: finished, Wi-Fi %s", net_connected() ? "connected" : "not connected");
 }
 
+typedef struct {
+    int64_t t0, first;
+    int pieces, rate;
+    size_t samples;
+} stream_count_t;
+
+static sounds_stream_t *test_stream;
+static bool test_play;
+
+static void count_voice(const int16_t *samples, size_t n, int rate, void *ctx)
+{
+    stream_count_t *sc = ctx;
+    if (sc->pieces++ == 0) {
+        sc->first = esp_timer_get_time();
+        if (test_play) {
+            test_stream = sounds_stream_open(rate);
+        }
+    }
+    sc->samples += n;
+    sc->rate = rate;
+    if (test_stream) {
+        sounds_stream_write(test_stream, samples, n);
+    }
+}
+
+static void gemini_test(void)
+{
+    for (int i = 0; i < 120 && (!net_connected() || settings_listener_age() < 0); i++) {
+        wait_ms(500);
+    }
+    log_memory("before the Gemini test");
+    size_t internal_low = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    char err[200];
+    size_t samples = 0;
+    int rate = 0;
+    int64_t t0 = esp_timer_get_time();
+    int16_t *voice = gemini_speak("Hello from Porthole. This is a test of Gemini's voice.", &samples, &rate, err, sizeof(err));
+    ESP_LOGI(TAG, "Gemini test: voice %s, %u samples at %d Hz, %d ms. %s", voice ? "ok" : "FAILED", (unsigned)samples, rate,
+             (int)((esp_timer_get_time() - t0) / 1000), err);
+    heap_caps_free(voice);
+    bool female_was = settings_voice_female();
+    int volume_was = settings_volume();
+    for (int v = 0; v < 2; v++) {
+        settings_set_voice_female(v == 1);
+        test_play = v == 1;  // played through the speaker, at volume 0
+        if (test_play) {
+            settings_set_volume(0);
+        }
+        stream_count_t sc = { .t0 = esp_timer_get_time() };
+        bool ok = gemini_speak_stream("Hello from Porthole. This voice arrives in pieces, so it can start playing sooner.",
+                                      count_voice, &sc, err, sizeof(err));
+        ESP_LOGI(TAG, "Gemini test: %s voice streamed %s: %d pieces, %u ms of voice at %d Hz, first after %d ms, all after %d ms. %s",
+                 v ? "female" : "male", ok ? "ok" : "FAILED", sc.pieces, (unsigned)(sc.rate ? sc.samples * 1000 / sc.rate : 0),
+                 sc.rate, (int)((sc.first - sc.t0) / 1000), (int)((esp_timer_get_time() - sc.t0) / 1000), err);
+    }
+    if (test_stream) {
+        bool active = sounds_clip_active();
+        size_t kept = 0;
+        int16_t *copy = sounds_stream_close(test_stream, &kept);
+        test_stream = NULL;
+        int64_t t0 = esp_timer_get_time();
+        while (sounds_clip_active() && esp_timer_get_time() - t0 < 15000000) {
+            wait_ms(100);
+        }
+        ESP_LOGI(TAG, "Gemini test: the stream was playing %d (1 expected), kept %u samples, finished playing %d ms later, "
+                 "still playing %d (0 expected)", active, (unsigned)kept, (int)((esp_timer_get_time() - t0) / 1000), sounds_clip_active());
+        heap_caps_free(copy);
+    }
+    settings_set_volume(volume_was);
+    settings_set_voice_female(female_was);
+    log_memory("after the streams");
+
+    char host[170], url[200];
+    strlcpy(host, settings_listener(), sizeof(host));
+    char *colon = strrchr(host, ':');
+    if (colon == NULL || colon - host < 6) {
+        ESP_LOGE(TAG, "Gemini test: no listener to fetch the clip from");
+        return;
+    }
+    *colon = '\0';
+    snprintf(url, sizeof(url), "%s:8799/clip.wav", host);
+    size_t len = 0;
+    uint8_t *wav = fetch(url, &len);
+    if (wav == NULL || len <= 44) {
+        ESP_LOGE(TAG, "Gemini test: could not fetch the clip (%u bytes)", (unsigned)len);
+        heap_caps_free(wav);
+        return;
+    }
+    char *heard = heap_caps_malloc(2000, MALLOC_CAP_SPIRAM), *reply = heap_caps_malloc(2000, MALLOC_CAP_SPIRAM);
+    static const char *rules[] = {
+        "In heard, write exactly what the person said. In reply, answer them in one short sentence.",
+        "The recording is someone speaking English. In heard, write exactly what they said. In reply, write only a "
+        "natural translation of it into Spanish.",
+    };
+    for (int i = 0; i < 2; i++) {
+        t0 = esp_timer_get_time();
+        bool ok = gemini_hear(rules[i], i == 0, wav + 44, len - 44, heard, 2000, reply, 2000, err, sizeof(err));
+        ESP_LOGI(TAG, "Gemini test %d: %s after %d ms. Heard \"%s\". Reply \"%s\". %s", i, ok ? "ok" : "FAILED",
+                 (int)((esp_timer_get_time() - t0) / 1000), heard, reply, err);
+    }
+    t0 = esp_timer_get_time();
+    voice = gemini_speak(reply, &samples, &rate, err, sizeof(err));
+    ESP_LOGI(TAG, "Gemini test: Spanish voice %s, %u ms, took %d ms. %s", voice ? "ok" : "FAILED",
+             (unsigned)(rate ? samples * 1000 / rate : 0), (int)((esp_timer_get_time() - t0) / 1000), err);
+    heap_caps_free(voice);
+    heap_caps_free(wav);
+    heap_caps_free(heard);
+    heap_caps_free(reply);
+    gemini_forget();
+    internal_low = LV_MIN(internal_low, heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    ESP_LOGI(TAG, "Gemini test: finished. Internal memory never went below %u bytes free", (unsigned)internal_low);
+    log_memory("after the Gemini test");
+}
+
+static void wifi_setup_test(void)
+{
+    for (int i = 0; i < 60 && !net_connected(); i++) {
+        wait_ms(500);
+    }
+    ESP_LOGI(TAG, "Wi-Fi test: connected %d, knows %d network(s)", net_connected(), net_configured());
+    log_memory("Wi-Fi test, before");
+    net_scan();
+    for (int i = 0; i < 40 && net_scanning(); i++) {
+        wait_ms(250);
+    }
+    net_ap_t *aps = heap_caps_malloc(NET_SCAN_MAX * sizeof(net_ap_t), MALLOC_CAP_SPIRAM);
+    int n = net_scan_results(aps, NET_SCAN_MAX), known = 0, open = 0, channel = 0;
+    for (int i = 0; i < n; i++) {
+        known += aps[i].known;
+        open += !aps[i].locked;
+        channel = aps[i].known ? aps[i].channel : channel;
+    }
+    ESP_LOGI(TAG, "Wi-Fi test: scan found %d networks, %d known, %d open, still connected %d", n, known, open, net_connected());
+
+    net_setup_start("", channel);
+    wait_ms(3000);
+    char hotspot[33], pass[16], chosen[33];
+    net_setup_info(hotspot, sizeof(hotspot), pass, sizeof(pass), chosen, sizeof(chosen));
+    wifi_mode_t mode = WIFI_MODE_NULL;
+    esp_wifi_get_mode(&mode);
+    ESP_LOGI(TAG, "Wi-Fi test: hotspot %s, mode %d (3 is with a hotspot), name %s, password is %d digits, still connected %d",
+             net_setup_active() ? "on" : "OFF", mode, hotspot, (int)strlen(pass), net_connected());
+    log_memory("Wi-Fi test, with the hotspot on");
+    size_t low = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    net_setup_stop();
+    wait_ms(1500);
+    esp_wifi_get_mode(&mode);
+    ESP_LOGI(TAG, "Wi-Fi test: hotspot %s, mode %d (1 is without)", net_setup_active() ? "STILL ON" : "off", mode);
+
+    int64_t t0 = esp_timer_get_time();
+    net_join("porthole-test-not-here", "not-a-real-password");
+    char message[120];
+    net_join_state_t js = JOIN_TRYING;
+    for (int i = 0; i < 120 && (js = net_join_state(message, sizeof(message))) == JOIN_TRYING; i++) {
+        wait_ms(250);
+    }
+    ESP_LOGI(TAG, "Wi-Fi test: joining a missing network gave %d (3 is failed) after %d ms: %s", js,
+             (int)((esp_timer_get_time() - t0) / 1000), message);
+    t0 = esp_timer_get_time();
+    for (int i = 0; i < 120 && !net_connected(); i++) {
+        wait_ms(250);
+    }
+    ESP_LOGI(TAG, "Wi-Fi test: can save the failed one %d (1 expected)", net_can_save_last());
+    net_save_last();
+    for (int i = 0; i < 20 && (js = net_join_state(message, sizeof(message))) != JOIN_SAVED; i++) {
+        wait_ms(250);
+    }
+    net_scan();
+    for (int i = 0; i < 40 && net_scanning(); i++) {
+        wait_ms(250);
+    }
+    ESP_LOGI(TAG, "Wi-Fi test: saved the failed one: state %d (4 expected), %s Knows %d, still connected %d", js, message,
+             net_configured(), net_connected());
+    net_save("porthole-test-later", "another-test-password");
+    for (int i = 0; i < 20 && net_join_state(message, sizeof(message)) == JOIN_TRYING; i++) {
+        wait_ms(250);
+    }
+    ESP_LOGI(TAG, "Wi-Fi test: saved one for later: %s", message);
+    wifi_net_t order[WIFI_STORE_MAX];
+    int saved_n = wifi_store_load(order), later_at = -1;
+    for (int i = 0; i < saved_n; i++) {
+        later_at = strcmp(order[i].ssid, "porthole-test-later") == 0 ? i : later_at;
+    }
+    ESP_LOGI(TAG, "Wi-Fi test: %d saved, the new one is at %d (last expected)", saved_n, later_at);
+    net_prefer("porthole-test-later");
+    wait_ms(4000);
+    saved_n = wifi_store_load(order);
+    later_at = -1;
+    for (int i = 0; i < saved_n; i++) {
+        later_at = strcmp(order[i].ssid, "porthole-test-later") == 0 ? i : later_at;
+    }
+    memset(order, 0, sizeof(order));
+    ESP_LOGI(TAG, "Wi-Fi test: after preferring it, it is at %d (0 expected), still connected %d (1 expected, it is not here)",
+             later_at, net_connected());
+    net_forget("porthole-test-not-here");
+    net_forget("porthole-test-later");
+    wait_ms(1000);
+    wifi_net_t left[WIFI_STORE_MAX];
+    int saved = wifi_store_load(left), test_left = 0;
+    for (int i = 0; i < saved; i++) {
+        test_left += strncmp(left[i].ssid, "porthole-test", 13) == 0;
+    }
+    memset(left, 0, sizeof(left));
+    ESP_LOGI(TAG, "Wi-Fi test: after forgetting them, %d saved, %d test networks left (0 expected), still connected %d",
+             saved, test_left, net_connected());
+    ESP_LOGI(TAG, "Wi-Fi test: back home %d after %d ms. Internal memory low point %u. Finished.", net_connected(),
+             (int)((esp_timer_get_time() - t0) / 1000), (unsigned)LV_MIN(low, heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
+    heap_caps_free(aps);
+    log_memory("Wi-Fi test, after");
+}
+
+static volatile bool gemini_test_done;
+
+static void gemini_test_task(void *arg)
+{
+    gemini_test();
+    gemini_test_done = true;
+    vTaskDelete(NULL);
+}
+
 static esp_afe_sr_iface_t *afe_handle = NULL;
 static esp_afe_sr_data_t *afe_data = NULL;
 static volatile int task_flag = 0;
@@ -2033,7 +2261,7 @@ void app_main(void)
 
     static const app_t *const apps[] = { &app_messages, &app_recorder, &app_camera, &app_photos, &app_sounds, &app_radio, &app_clock,
                                           &app_draw, &app_games, &app_translate, &app_books, &app_bluetooth,
-                                          &app_settings };
+                                          &app_lighthouse, &app_settings };
     app_manager_start(apps, sizeof(apps) / sizeof(apps[0]));
 
     net_start();  // Wi-Fi and the API, if 'make wifi' has been run
@@ -2069,6 +2297,14 @@ void app_main(void)
         saved_messages_test();
     } else if (SELF_TEST == 15) {
         bluetooth_test();
+    } else if (SELF_TEST == 18) {
+        wifi_setup_test();
+    } else if (SELF_TEST == 17) {
+        // On a task with a stack like the voice task's, as HTTPS needs room.
+        xTaskCreateWithCaps(gemini_test_task, "gemini_test", 12 * 1024, NULL, 5, NULL, MALLOC_CAP_SPIRAM);
+        while (!gemini_test_done) {
+            wait_ms(500);
+        }
     } else if (SELF_TEST == 16) {
         bluetooth_test();
         wifi_test();

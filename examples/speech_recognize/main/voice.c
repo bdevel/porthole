@@ -14,8 +14,11 @@
 #include "radio.h"
 #include "audio_fx.h"
 #include "messages.h"
+#include "alarm.h"
+#include "gemini.h"
 #include "net.h"
 #include "settings.h"
+#include "spinner.h"
 #include "voice.h"
 
 static const char *TAG = "voice";
@@ -25,7 +28,7 @@ static const char *TAG = "voice";
 #define MAX_SEC        (30)
 #define CHUNK          (1024)
 #define SHOW_AFTER_MS  (250)   // a press shorter than this is a click
-#define MIN_MS         (400)
+#define MIN_MS         (1000)  // shorter holds are mostly by accident
 #define REPLY_MAX      (4096)
 #define SILENT_PEAK    (300)   // quieter than this and nobody was talking
 
@@ -36,7 +39,7 @@ static volatile int level;
 
 /* ---------- overlay ---------- */
 
-static lv_obj_t *layer, *icon, *title, *hint;
+static lv_obj_t *layer, *icon, *boat, *title, *hint;
 static int level_shown;
 static lv_timer_t *tick;
 
@@ -60,6 +63,8 @@ static void overlay_show(const char *t, const char *h, bool listening)
         lv_obj_clear_flag(layer, LV_OBJ_FLAG_SCROLLABLE);
         icon = icon_obj_create(layer, 150, ICON_RECORD, COLOR_RED);
         lv_obj_align(icon, LV_ALIGN_CENTER, 0, -50);
+        boat = spinner_create(layer, 170);  // while it is sent and worked on
+        lv_obj_align(boat, LV_ALIGN_CENTER, 0, -50);
         title = lv_label_create(layer);
         lv_obj_set_style_text_font(title, FONT_TITLE, 0);
         lv_obj_set_style_text_color(title, COLOR_TEXT, 0);
@@ -77,8 +82,11 @@ static void overlay_show(const char *t, const char *h, bool listening)
     lv_label_set_text(hint, h);
     if (listening) {
         icon_obj_set(icon, ICON_RECORD, COLOR_RED, 55);
+        lv_obj_clear_flag(icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(boat, LV_OBJ_FLAG_HIDDEN);
     } else {
-        icon_obj_set(icon, ICON_MESSAGE, lv_color_hex(0x00ACC1), 70);
+        lv_obj_add_flag(icon, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(boat, LV_OBJ_FLAG_HIDDEN);
     }
     level = 0;
     level_shown = 0;
@@ -92,7 +100,7 @@ static void overlay_close(void)
         lv_timer_del(tick);
         lv_obj_del(layer);
         layer = NULL;
-        icon = NULL;
+        icon = boat = NULL;
     }
     lvgl_port_unlock();
 }
@@ -218,9 +226,149 @@ static esp_err_t post_voice(const uint8_t *data, size_t len, char *text, size_t 
     return err;
 }
 
+// Your side of the conversation, with the recording so you can hear what was heard.
+static void add_yours(const char *text, const char *to, const uint8_t *clip, size_t clip_len)
+{
+    message_in_t *m = calloc(1, sizeof(*m));
+    if (m == NULL) {
+        return;
+    }
+    strlcpy(m->text, text[0] ? text : "(Nothing was heard.)", sizeof(m->text));
+    snprintf(m->from, sizeof(m->from), "You, to %.31s", to);
+    m->pcm = heap_caps_malloc(clip_len, MALLOC_CAP_SPIRAM);
+    if (m->pcm) {
+        memcpy(m->pcm, clip, clip_len);
+        m->pcm_samples = clip_len / 2;
+        m->pcm_rate = RATE;
+    }
+    messages_add(m, "none");
+    free(m);
+}
+
+static void chat_rules(char *buf, size_t n)
+{
+    char when[64] = "an unknown time";
+    struct tm tm;
+    if (clock_local(&tm)) {
+        strftime(when, sizeof(when), "%A, %B %d, %Y, at %I:%M %p", &tm);
+    }
+    snprintf(buf, n,
+             "You are the voice assistant on Porthole, a small round screen with a knob that sits on a desk. "
+             "The person holds the knob and talks to you, and the recording is attached. "
+             "In heard, write exactly what they said, in their language. In reply, answer them. "
+             "Your reply is read aloud and shown on a small screen, so be brief and natural: usually one to three "
+             "short sentences, in plain spoken words, with no lists, markdown or emoji, unless they ask for more. "
+             "Answer in the language they spoke. If nobody spoke or it was unclear, leave heard empty and ask them "
+             "to try again. It is now %s.", when);
+}
+
+// What the overlay says once the recording has gone and Gemini is working.
+static const char *waiting_hint;
+
+static void on_gemini_stage(gemini_stage_t stage)
+{
+    lvgl_port_lock(0);
+    if (layer && stage == GEMINI_WAITING && waiting_hint) {
+        lv_label_set_text(hint, waiting_hint);
+    } else if (layer && stage == GEMINI_RECEIVING) {
+        lv_obj_add_flag(boat, LV_OBJ_FLAG_HIDDEN);  // receiving is busy work, and the boat would stutter
+    }
+    lvgl_port_unlock();
+}
+
+// Gemini's voice, played as it arrives. The answer is added as a message the
+// moment its voice starts, and gets the whole voice to keep once it is all here.
+typedef struct {
+    sounds_stream_t *stream;
+    int rate;
+    int id;              // of the message, once added
+    const char *words;
+} voice_play_t;
+
+static int add_answer(const char *text, const char *sound)
+{
+    message_in_t *m = calloc(1, sizeof(*m));
+    if (m == NULL) {
+        return 0;
+    }
+    strlcpy(m->from, "Gemini", sizeof(m->from));
+    strlcpy(m->text, text, sizeof(m->text));
+    int id = messages_add(m, sound);
+    free(m);
+    return id;
+}
+
+static void on_voice(const int16_t *samples, size_t n, int rate, void *ctx)
+{
+    voice_play_t *p = ctx;
+    if (p->stream == NULL && p->id == 0) {
+        overlay_close();
+        p->id = add_answer(p->words, "none");  // quietly: the voice is the announcement
+        p->stream = sounds_stream_open(rate);
+        p->rate = rate;
+        messages_voice_playing(p->id);
+    }
+    sounds_stream_write(p->stream, samples, n);
+}
+
+static void chat_with_gemini(const uint8_t *clip, size_t clip_len, bool silent)
+{
+    if (silent) {
+        return;  // voice_task already said nothing was heard
+    }
+    ESP_LOGI(TAG, "Sending %u ms to Gemini", (unsigned)(clip_len * 1000 / BYTES_PER_SEC));
+    overlay_show("Sending", "To Gemini", false);
+    waiting_hint = "Gemini is thinking";
+    gemini_on_stage(on_gemini_stage);
+    char *rules = malloc(1024), err[200] = "";
+    char *heard = heap_caps_malloc(MSG_TEXT_LEN, MALLOC_CAP_SPIRAM), *reply = heap_caps_malloc(MSG_TEXT_LEN, MALLOC_CAP_SPIRAM);
+    bool ok = false;
+    if (rules && heard && reply) {
+        chat_rules(rules, 1024);
+        ok = gemini_hear(rules, true, clip, clip_len, heard, MSG_TEXT_LEN, reply, MSG_TEXT_LEN, err, sizeof(err));
+    } else {
+        strlcpy(err, "Out of memory.", sizeof(err));
+    }
+    if (ok) {
+        add_yours(heard, "Gemini", clip, clip_len);
+    }
+    voice_play_t play = { .words = ok && reply[0] ? reply : "" };
+    if (ok && reply[0]) {
+        overlay_show("Answering", "Getting Gemini's voice", false);
+        waiting_hint = NULL;
+        char quiet[200];  // the text still arrives without a voice
+        gemini_speak_stream(reply, on_voice, &play, quiet, sizeof(quiet));
+    }
+    gemini_on_stage(NULL);
+    overlay_close();
+    if (play.id) {
+        size_t samples = 0;
+        int16_t *speech = sounds_stream_close(play.stream, &samples);  // it goes on playing; this copy is kept
+        messages_attach_voice(play.id, speech, samples, play.rate);
+    } else if (!ok) {
+        message_in_t *m = calloc(1, sizeof(*m));
+        if (m) {
+            strlcpy(m->from, "Gemini", sizeof(m->from));
+            strlcpy(m->title, "Not sent", sizeof(m->title));
+            strlcpy(m->text, err, sizeof(m->text));
+            messages_add(m, NULL);
+            free(m);
+        }
+    } else {
+        add_answer(reply[0] ? reply : "(No answer.)", NULL);  // no voice came
+    }
+    free(rules);
+    heap_caps_free(heard);
+    heap_caps_free(reply);
+}
+
 // Hold to talk in Messages.
 static void send_to_chat(const uint8_t *clip, size_t clip_len, bool silent)
 {
+    if (gemini_chosen()) {
+        chat_with_gemini(clip, clip_len, silent);
+        return;
+    }
     if (!net_connected() || !settings_listener()[0]) {
         overlay_show("No Mac listening", net_connected() ? "Run tools/watcher listen on your Mac."
                                                           : "The Watcher is not on Wi-Fi.", false);
@@ -247,19 +395,15 @@ static void send_to_chat(const uint8_t *clip, size_t clip_len, bool silent)
     } else if (m->text[0] == '\0') {
         strlcpy(m->text, "(Nothing was heard.)", sizeof(m->text));
     }
-    snprintf(m->from, sizeof(m->from), "You, to %.31s", who);
-    // Keep the recording with the transcript so you can hear what was heard.
-    m->pcm = heap_caps_malloc(clip_len, MALLOC_CAP_SPIRAM);
-    if (m->pcm) {
-        memcpy(m->pcm, clip, clip_len);
-        m->pcm_samples = clip_len / 2;
-        m->pcm_rate = RATE;
+    if (err != ESP_OK) {
+        messages_add(m, "none");
+    } else {
+        add_yours(m->text, who, clip, clip_len);
     }
-    messages_add(m, "none");
     free(m);
 }
 
-static const voice_user_t chat = { "Listening", "Let go to send to your Mac", send_to_chat };
+static const voice_user_t chat = { "Listening", "Let go to send", send_to_chat };
 
 static void voice_task(void *arg)
 {
@@ -279,7 +423,17 @@ static void voice_task(void *arg)
             continue;  // a click, not a hold
         }
         audio_fx_result_t fx = audio_fx_normalize((int16_t *)pcm, len / 2, RATE, true);
-        user->on_clip(pcm + fx.start * 2, fx.count * 2, fx.peak_before < SILENT_PEAK);
+        if (fx.peak_before < SILENT_PEAK) {
+            ESP_LOGI(TAG, "Nothing was said, so nothing is sent");
+            overlay_show("Nothing heard", "Hold the knob while you talk.", false);
+            lvgl_port_lock(0);
+            lv_obj_add_flag(boat, LV_OBJ_FLAG_HIDDEN);
+            lvgl_port_unlock();
+            vTaskDelay(pdMS_TO_TICKS(1200));
+            overlay_close();
+            continue;
+        }
+        user->on_clip(pcm + fx.start * 2, fx.count * 2, false);
     }
 }
 
@@ -303,6 +457,6 @@ void voice_init(void)
         ESP_LOGE(TAG, "No memory for hold to talk");
         return;
     }
-    BaseType_t ok = xTaskCreateWithCaps(voice_task, "voice", 8192, NULL, 5, &task, MALLOC_CAP_SPIRAM);
+    BaseType_t ok = xTaskCreateWithCaps(voice_task, "voice", 12 * 1024, NULL, 5, &task, MALLOC_CAP_SPIRAM);  // HTTPS needs room
     assert(ok == pdPASS);
 }

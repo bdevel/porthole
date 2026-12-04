@@ -124,9 +124,27 @@ tools/transcribe /Volumes/SDCARD/rec      # every recording on the Watcher's SD 
 
 The base English model is about 150 MB and transcribes a short phrase in about half a second on Apple Silicon. For better accuracy at some cost in speed, download `ggml-small.en.bin` the same way and set `WHISPER_MODEL` to its path.
 
-## Hold to talk
+## Talk to Gemini
 
-In the Messages app, hold the knob and speak. Let go and the recording goes to your Mac, which turns it into text and sends it back. It shows up as a message from "You", with the recording attached so you can hear what was heard. On the Mac, run:
+With a Gemini API key, hold to talk and Translate go straight from the Watcher to Google's Gemini API, so no computer needs to be on.
+
+1. Get a key at [Google AI Studio](https://aistudio.google.com/apikey).
+2. Copy `.env.example` to `.env` at the top of the repo, and put the key after `GEMINI_API_KEY=`. Git ignores `.env`.
+3. Run `make flash`. Every `make build` and `make flash` copies `.env` into the firmware settings (`sdkconfig`, also ignored by git), and says which settings it applied without showing the key. `make gemini` asks for the key instead, if you prefer.
+
+Then hold the knob in Messages and speak. A hold under a second, or a recording with nothing said, is not sent (it is usually an accident). When you let go, the recording goes to Gemini, which writes down what you said and answers. Your words show up as a message from "You, to Gemini", with the recording. While it works, a little sailboat rocks on the screen: "Sending", then "Gemini is thinking", then "Answering". Gemini's voice starts as soon as the first of it arrives, with its words on the screen, and the answer is then kept as a message from "Gemini" that you can play again. From letting go of the knob to hearing the answer takes about 5 to 6 seconds: about 3.5 to hear and answer, and about 1.6 more for the voice to start.
+
+- Gemini is told it is talking through a small device: one to three short sentences, in plain spoken words, unless you ask for more. It knows the date and time.
+- It remembers the last 8 turns, so you can ask follow up questions. After half an hour without talking, it starts a new conversation.
+- In Settings, **Voice** chooses Gemini's male or female voice.
+- While the voice plays, turn the knob to change the volume.
+- In Settings, **Talk to** switches hold to talk and Translate between Gemini and your Mac (`tools/watcher listen`). Messages from your Mac still arrive either way.
+- In `.env`, `GEMINI_MODEL` sets the model that listens and answers (default `gemini-flash-latest`), `GEMINI_TTS_MODEL` the one that speaks (default `gemini-3.8-flash-tts`), and `GEMINI_VOICE_MALE` and `GEMINI_VOICE_FEMALE` the two voices that **Voice** in Settings chooses between (defaults `Iapetus` and `Gacrux`, others include Kore, Puck, Charon, Zephyr and Sulafat).
+- Your recordings go to Google, but only those you make by holding the knob. The key is built into the firmware, so anyone with your Watcher and a USB cable could read it out. Use a key you can revoke.
+
+## Hold to talk with your Mac
+
+Without a Gemini key, or with **Talk to** set to your Mac in Settings, hold to talk goes to your Mac instead. In the Messages app, hold the knob and speak. Let go and the recording goes to your Mac, which turns it into text and sends it back. It shows up as a message from "You", with the recording attached so you can hear what was heard. On the Mac, run:
 
 ```sh
 tools/watcher listen

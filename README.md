@@ -24,10 +24,10 @@ You need a Mac (other systems should work, but only macOS has been tried), a Wat
 
 1. Follow [SETUP.md](SETUP.md) to install ESP-IDF 5.2 and the USB serial driver.
 2. Run `make backup-nvs` once. It saves the Watcher's factory data (its ID and keys) to `backups/`, which git ignores.
-3. Run `make build` once, then `make wifi` and enter your Wi-Fi network name and password. They are built into the firmware, along with a new API token, and stay out of git. To change the network later, run `make wifi` and `make flash` again.
+3. Run `make build` once, then `make wifi`. It makes the API token that lets your computer send messages to the Watcher, and can build in your Wi-Fi network too. Both stay out of git. You can leave the network empty and set up Wi-Fi on the Watcher instead (see [Wi-Fi](#wi-fi)).
 4. Run `make flash`. The Watcher restarts into the home screen.
 5. Add books with `tools/watcher book my-book.epub` (see [Books](#books)).
-6. To talk to it, install [Claude Code](https://claude.com/claude-code), run `tools/watcher listen --chat` and hold the knob in Messages. Leave it running for chat, translation and messages (see [MESSAGES.md](MESSAGES.md)).
+6. To talk to it, put a [Gemini API key](https://aistudio.google.com/apikey) in `.env` (copy `.env.example`) and run `make flash`. Then hold the knob in Messages and speak, and Gemini answers out loud. No computer is needed. Or, to talk to Claude on your Mac instead, install [Claude Code](https://claude.com/claude-code) and run `tools/watcher listen --chat` (see [MESSAGES.md](MESSAGES.md)).
 
 
 ## Getting Started
@@ -53,7 +53,7 @@ The default firmware (`examples/speech_recognize`) opens on a home screen. Turn 
 
 | App | What it does |
 | --- | --- |
-| Messages | Messages, pictures, voice and questions sent over Wi-Fi. Hold the knob to talk to your Mac. See [MESSAGES.md](MESSAGES.md). |
+| Messages | Messages, pictures, voice and questions sent over Wi-Fi. Hold the knob to talk to Gemini, or to your Mac. A hold under a second, or one with nothing said, is not sent. A little sailboat rocks while it is sent and answered. See [MESSAGES.md](MESSAGES.md). |
 | Recorder | Hold to record, let go to hear it. Recordings are saved to the SD card and listed by number, with the date and time if the clock was set: turn to pick one, click to play. |
 | Camera | Live preview, mirrored so it moves the way you do. Click to take a photo. Saved photos are not mirrored, so text in them reads normally. |
 | Photos | Turn to browse photos. Click to show or hide the details (number, file name, date and size). Hold for a menu with Delete. |
@@ -62,16 +62,32 @@ The default firmware (`examples/speech_recognize`) opens on a home screen. Turn 
 | Clock | Digital numbers only. Turn for four pages. **Clock:** click for 12 or 24 hour time. **Alarm:** dim red on black, for next to the bed. Click to set the hour, the minutes and on or off, or hold to turn it on or off. **Stopwatch:** click to start and stop, hold to reset. **Timer:** click to start and pause. Hold to set it, or to reset it once it has started. |
 | Draw | Draw with a finger. Turn for brush size, click for colour, hold for a menu with Save to Photos and Clear. The top line shows where it sees your finger, and how many positions a second it reports. |
 | Games | Five original games: **Night Drive** (steer through traffic at night), **Animal Pairs** (a memory game), **Sheepdog** (herd sheep into the pen before sunset), **Hummingbird** (sip nectar and dodge bees) and **Geode** (a calm game of falling crystals, with no way to lose). Each starts with a screen that explains its controls. See [docs/GAMES.md](docs/GAMES.md) for how to play. |
-| Translate | Speak and hear it in another language: English to or from Vietnamese or Spanish. Turn to choose, hold the knob and speak. Click to hear the translation again or to stop it, and drag long text with a finger. It needs `tools/watcher listen` running on your Mac. See [MESSAGES.md](MESSAGES.md). |
+| Translate | Speak and hear it in another language: English to or from Vietnamese or Spanish. Turn to choose, hold the knob and speak. The translation plays as soon as it arrives. Click to hear it again or to stop it, turn while it plays to change the volume, and drag long text with a finger. It uses Gemini when there is a key, or `tools/watcher listen` running on your Mac. See [MESSAGES.md](MESSAGES.md). |
 | Books | Reads books from the SD card, by scrolling or one word at a time. See [Books](#books). |
 | Bluetooth | Lists the Bluetooth devices heard nearby, strongest first, with their names or, when they do not say, who made them or what they are (such as an AirTag or a Tile). Each one also shows the end of its address, to tell apart those with the same name, and how strong it is. The number at the top is how many it heard in the last minute (up to 128). Turn to choose one and click (or tap it) for a chart of how strong it has been over the last 90 seconds, with a rough word for how near it is and whether you are getting closer or further away. Click to go back. It hears Bluetooth Low Energy, which covers phones, watches, earbuds and trackers, but not older Bluetooth on its own. Phones change their address every few minutes, so one can show up again as a new device. It only listens while it is open. It never connects to anything, and nothing it hears leaves the Watcher. Having Bluetooth in the firmware takes about 22 KB of the scarce internal memory all the time, and listening takes about 32 KB more. Wi-Fi always sleeps between uses while it listens (see below), so it is a little slower. |
-| Settings | Volume, LED and screen brightness, Wi-Fi and battery, restart and power off. Turn to choose a row. For volume and brightness, click to edit (the row turns amber), turn to change it, and click again to save. |
+| Settings | Volume, LED and screen brightness, who hold to talk goes to (Gemini or your Mac), Gemini's voice (male or female), Wi-Fi networks, battery, restart and power off. Turn to choose a row. For volume and brightness, click to edit (the row turns amber), turn to change it, and click again to save. |
 
 The alarm rings whatever app is open, every day at the time you set. It plays soft, rising bells that start very quietly and take a minute to reach full volume (your volume setting, or 80 if that is lower). To hear a shorter version, play Wake up in Sounds. Click to snooze for 9 minutes, or hold to stop it. The Watcher has to be switched on for it to ring.
 
 The timer keeps counting whatever app is open and also rings over all of them, at volume 70 or more. Click to stop it. If the radio was playing, it comes back on. The timer does not survive a restart.
 
 To save the battery, Wi-Fi stays connected but its radio sleeps between uses. It wakes up fully to send your voice, translate, play the radio, or receive pictures, sound and books. Messages still arrive while it sleeps, usually a fraction of a second later.
+
+### Wi-Fi
+
+To join a network, open Settings and click **Wi-Fi**. It lists the networks nearby, strongest first. The one it is on has a tick, and saved ones say **saved**, or **first** for the first choice. Turn to choose one and click.
+
+- A saved or open network is joined straight away.
+- For a network with a password, the Watcher turns on a hotspot of its own and shows a QR code. Point your phone's camera at it and join the hotspot, and a page opens on your phone (if it does not, go to `192.168.4.1`). Choose the network, type the password and tap **Join**. Both the phone and the Watcher show whether it worked, and the hotspot turns itself off a few seconds later.
+- **Save for later** on that page saves the network without joining it. Use it for your phone's own hotspot: a phone cannot share its hotspot while it is on the Watcher's, so the Watcher cannot see it yet. It joins once you turn the hotspot back on. If a join fails, the Watcher also offers **Save for later**, **Try again** or **Cancel**.
+- For a network that hides its name, tick **My network is hidden or not listed** on the page and type its name. **Other network** on the Watcher does the same.
+- Hold on a saved network for **Join now**, **Make it first choice** and **Forget**.
+
+The Watcher remembers up to five networks in the order you chose them, in a small area of flash of its own (not the factory data). When it is not connected, it joins the first choice it can find. When it is on any other, it looks every two minutes for a better one in range and moves there, unless something is using the network at that moment. So with your home network first and your phone's hotspot second, it uses the hotspot when you are out and goes back to home Wi-Fi when you return. A new network goes last, and the one from `make wifi` keeps the place it had. When no saved network is in range, it tries again less and less often, up to every five minutes, to save the battery.
+
+The hotspot has a new password each time, shown under the QR code, so only someone who can see the screen can join it. The page only works while the hotspot is on, and only for phones on it.
+
+While a voice message or Gemini's answer is playing in Messages, turn the knob to change the volume, as in Radio.
 
 On battery, the Watcher powers itself off after five minutes without a touch or a turn or press of the knob. For the last 20 seconds it shows a countdown, and a touch or turn keeps it on (without doing anything else). It stays on in Clock, while the radio plays, while the timer runs, while the alarm rings or snoozes, while the recorder or a sound plays, while a message or question is on screen, and while a book is reading itself. When one of those ends, the five minutes start again. It never powers off on USB. Before powering off it closes the open app, so a book saves your place. A powered off Watcher cannot ring the alarm.
 

@@ -43,6 +43,14 @@ void settings_set_book_wpm(int wpm);
 bool settings_rtc_set(void);        // this firmware has set the clock chip
 void settings_set_rtc_set(bool set);
 
+// Gemini speaks in its female voice instead of its male one.
+bool settings_voice_female(void);
+void settings_set_voice_female(bool female);
+
+// Hold to talk and Translate use the Mac even when there is a Gemini key.
+bool settings_voice_mac(void);
+void settings_set_voice_mac(bool mac);
+
 // Where to send voice from the Watcher (http://mac:8787/voice), set by
 // `watcher listen` on the computer. "" when nothing is listening.
 const char *settings_listener(void);

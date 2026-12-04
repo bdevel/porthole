@@ -10,16 +10,17 @@
 #include "app.h"
 #include "apps.h"
 #include "net.h"
+#include "gemini.h"
 #include "settings.h"
 
 static const char *TAG = "settings";
 
 #define ROWS (5)  // rows on screen, the selected one in the middle
 
-typedef enum { S_VOLUME, S_LIGHT, S_SCREEN, S_WIFI, S_BATTERY, S_RESTART, S_POWER, S_COUNT } item_t;
+typedef enum { S_VOLUME, S_LIGHT, S_SCREEN, S_TALK, S_VOICE, S_WIFI, S_BATTERY, S_RESTART, S_POWER, S_COUNT } item_t;
 
 static const char *names[S_COUNT] = {
-    "Volume", "Light", "Screen", "Wi-Fi", "Battery", "Restart", "Power off",
+    "Volume", "Light", "Screen", "Talk to", "Voice", "Wi-Fi", "Battery", "Restart", "Power off",
 };
 #define VOLUME_STEP (5)
 #define HEAR_MS     (350)  // plays the new volume once it has stopped changing
@@ -52,8 +53,22 @@ static void value_of(item_t it, char *buf, size_t n)
     case S_VOLUME:  snprintf(buf, n, "%d", settings_volume()); break;
     case S_LIGHT:   settings_light() ? snprintf(buf, n, "%d%%", settings_light()) : snprintf(buf, n, "Off"); break;
     case S_SCREEN:  snprintf(buf, n, "%d%%", settings_screen()); break;
+    case S_TALK:
+        snprintf(buf, n, "%s", !gemini_has_key() ? "Your Mac" : (settings_voice_mac() ? "Your Mac" : "Gemini"));
+        break;
+    case S_VOICE:
+        snprintf(buf, n, "%s", settings_voice_female() ? "Female" : "Male");
+        break;
     case S_WIFI:
-        snprintf(buf, n, "%s", !net_configured() ? "Not set up" : (net_connected() ? net_ip() : "Connecting"));
+        if (!net_configured()) {
+            snprintf(buf, n, "Click to set up");
+        } else if (net_connected()) {
+            char ssid[33];
+            net_ssid(ssid, sizeof(ssid));
+            snprintf(buf, n, "%s", ssid);
+        } else {
+            snprintf(buf, n, "Connecting");
+        }
         break;
     case S_BATTERY:
         snprintf(buf, n, "%d%%%s", bsp_battery_get_percent(), power_on_usb() ? ", on USB" : "");
@@ -89,6 +104,8 @@ static void draw(void)
     lv_label_set_text(hint, editing ? "Turn to change, click to save\n" EXIT_HINT
                             : sel <= S_SCREEN ? "Turn to choose, click to edit\n" EXIT_HINT
                             : sel >= S_RESTART ? "Turn to choose, click to select\n" EXIT_HINT
+                            : sel == S_WIFI ? "Turn to choose, click for networks\n" EXIT_HINT
+                            : sel == S_TALK || sel == S_VOICE ? "Turn to choose, click to change\n" EXIT_HINT
                                              : "Turn to choose\n" EXIT_HINT);
 }
 
@@ -234,6 +251,21 @@ static void on_input(input_event_t ev)
             stop_editing();
         } else {
             editing = true;
+        }
+        break;
+    case S_WIFI:
+        app_manager_show(&app_wifi);
+        return;  // this screen is gone
+    case S_VOICE:
+        settings_set_voice_female(!settings_voice_female());
+        settings_save();
+        break;
+    case S_TALK:
+        if (!gemini_has_key()) {
+            notice = "No key: make gemini";
+        } else {
+            settings_set_voice_mac(!settings_voice_mac());
+            settings_save();
         }
         break;
     case S_RESTART:

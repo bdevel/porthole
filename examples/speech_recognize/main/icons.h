@@ -23,6 +23,7 @@ typedef enum {
     ICON_BOOK,     // an open book
     ICON_GEM,      // a cut gem
     ICON_BLUETOOTH,  // the Bluetooth rune on a rounded badge
+    ICON_LIGHTHOUSE,  // a lighthouse with its beams
 } icon_t;
 
 // Draws icon centred in area. scale is a percentage of the area (100 = fill).

@@ -6,8 +6,8 @@
 #include "esp_http_client.h"
 
 // Hold to talk: records while the knob is held. In Messages the recording goes
-// to the computer running `watcher listen` (see MESSAGES.md), which transcribes
-// it, and the transcript comes back as a message with the recording attached.
+// to Gemini, or to the computer running `watcher listen` (see MESSAGES.md), and
+// what was heard comes back as a message with the recording attached.
 // Other apps can use the recording themselves.
 
 void voice_init(void);

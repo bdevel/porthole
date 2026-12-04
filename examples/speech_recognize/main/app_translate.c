@@ -1,6 +1,6 @@
-// Translate: turn to choose a direction, hold the knob and speak. The Mac
-// running `watcher listen` turns the recording into text, has Claude translate
-// it and speaks the result, which plays here. Click to hear it again or to
+// Translate: turn to choose a direction, hold the knob and speak. Gemini (or
+// the Mac running `watcher listen`, see Settings) turns the recording into
+// text, translates it and speaks the result, which plays here. Click to hear it again or to
 // stop it, and drag long text with a finger.
 //
 // Each direction keeps its last translation. The screen asks for speech in
@@ -18,8 +18,10 @@
 #include "sensecap-watcher.h"
 #include "app.h"
 #include "apps.h"
+#include "gemini.h"
 #include "net.h"
 #include "settings.h"
+#include "spinner.h"
 #include "voice.h"
 
 static const char *TAG = "translate";
@@ -30,6 +32,8 @@ static const char *TAG = "translate";
 #define ACCENT     lv_color_hex(0x7E57C2)
 
 static void on_clip(const uint8_t *clip, size_t len, bool silent);
+
+static void play_result(int dir);
 
 static const struct {
     const char *from, *to;
@@ -51,8 +55,9 @@ static const struct {
 typedef struct {
     char heard[TEXT_LEN], text[TEXT_LEN];
     char error[200];
-    uint8_t *aac;      // the translation, spoken
-    size_t aac_len;
+    uint8_t *aac;      // the translation, spoken: AAC, or 16 bit samples if pcm_rate is set
+    size_t aac_len;    // in bytes
+    int pcm_rate;
 } result_t;
 
 // All of this is only touched with LVGL locked.
@@ -61,10 +66,13 @@ static int sel;
 static int working = -1;        // the direction being translated, or -1
 static const char *doing = "";  // what is happening to it
 static int pressed_for;         // the direction when the knob went down
+static bool receiving;          // the answer is arriving, so the boat is put away
+static bool streamed;           // the voice already played as it arrived
+
 static bool playing_at_press;
 
 static bool ui_alive;
-static lv_obj_t *direction, *dots, *area, *heard, *text, *status;
+static lv_obj_t *direction, *dots, *area, *heard, *text, *status, *boat;
 static lv_timer_t *tick;
 
 /* ---------- screen ---------- */
@@ -124,6 +132,11 @@ static void refresh(void)
     lv_obj_set_flex_align(area, fits ? LV_FLEX_ALIGN_CENTER : LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
     lv_obj_scroll_to_y(area, 0, LV_ANIM_OFF);
+    if (working == sel && height == 0 && !receiving) {  // nothing to read yet
+        lv_obj_clear_flag(boat, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(boat, LV_OBJ_FLAG_HIDDEN);
+    }
     show_status();
 }
 
@@ -174,6 +187,9 @@ static void enter(lv_obj_t *scr)
     lv_obj_set_scrollbar_mode(area, LV_SCROLLBAR_MODE_AUTO);
     text = wrapped(FONT_TITLE, COLOR_TEXT);  // first, so it is what shows when there is too much to fit
     heard = wrapped(FONT_BODY, COLOR_DIM);
+    boat = spinner_create(scr, 150);  // while it is sent and translated
+    lv_obj_align(boat, LV_ALIGN_TOP_MID, 0, 160);
+    lv_obj_add_flag(boat, LV_OBJ_FLAG_HIDDEN);
 
     status = lv_label_create(scr);
     lv_obj_set_style_text_font(status, FONT_BODY, 0);
@@ -213,17 +229,16 @@ static void on_input(input_event_t ev)
             pressed_for = sel;
             voice_press_for(&directions[sel].voice);
         }
+    } else if ((ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) && !input_is_pressed() && sounds_clip_active()) {
+        sounds_turn_volume(ev == INPUT_ROTATE_RIGHT ? 5 : -5);  // while it plays, as in Radio
     } else if ((ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) && !input_is_pressed()) {
-        if (sounds_clip_active()) {
-            sounds_stop();
-        }
         sel = (sel + (ev == INPUT_ROTATE_RIGHT ? 1 : DIRECTIONS - 1)) % DIRECTIONS;
         refresh();
     } else if (ev == INPUT_CLICK) {
         if (playing_at_press || sounds_clip_active()) {
             sounds_stop();
         } else if (working < 0 && results[sel].aac) {
-            sounds_play_aac(results[sel].aac, results[sel].aac_len);
+            play_result(sel);
         }
         playing_at_press = false;
         show_status();
@@ -308,6 +323,102 @@ static bool clear_result(int dir)
     return true;
 }
 
+static void play_result(int dir)
+{
+    if (results[dir].pcm_rate) {
+        sounds_play_pcm((const int16_t *)results[dir].aac, results[dir].aac_len / 2, results[dir].pcm_rate);
+    } else {
+        sounds_play_aac(results[dir].aac, results[dir].aac_len);
+    }
+}
+
+static const char *language(const char *code)
+{
+    return strcmp(code, "vi") == 0 ? "Vietnamese" : (strcmp(code, "es") == 0 ? "Spanish" : "English");
+}
+
+typedef struct {
+    sounds_stream_t *stream;
+    int rate;
+} voice_play_t;
+
+static void on_voice(const int16_t *samples, size_t n, int rate, void *ctx)
+{
+    voice_play_t *p = ctx;
+    if (p->stream == NULL) {
+        lvgl_port_lock(0);
+        bool showing = ui_alive && sel == working;
+        lvgl_port_unlock();
+        if (!showing) {
+            return;  // it is kept, and plays when you come back and click
+        }
+        p->stream = sounds_stream_open(rate);
+        p->rate = rate;
+    }
+    sounds_stream_write(p->stream, samples, n);
+}
+
+static void on_gemini_stage(gemini_stage_t stage)
+{
+    lvgl_port_lock(0);
+    receiving = stage == GEMINI_RECEIVING;
+    if (stage == GEMINI_WAITING && strcmp(doing, "Sending") == 0) {
+        doing = "Translating";
+    }
+    refresh();
+    lvgl_port_unlock();
+}
+
+static void ask_gemini(int dir, const uint8_t *clip, size_t len)
+{
+    const char *from = language(directions[dir].from), *to = language(directions[dir].to);
+    char rules[600], err[200];
+    snprintf(rules, sizeof(rules),
+             "The recording is someone speaking %s. In heard, write exactly what they said, in %s. In reply, "
+             "write only a natural translation of it into %s, as a person would say it, with nothing added. "
+             "If nobody spoke, leave both empty.", from, from, to);
+    char *heard_text = heap_caps_malloc(TEXT_LEN, MALLOC_CAP_SPIRAM), *translated = heap_caps_malloc(TEXT_LEN, MALLOC_CAP_SPIRAM);
+    if (heard_text == NULL || translated == NULL) {
+        fail(dir, "Out of memory.");
+    } else {
+        set_doing("Sending");
+        gemini_on_stage(on_gemini_stage);
+        int64_t t0 = esp_timer_get_time();
+        if (!gemini_hear(rules, false, clip, len, heard_text, TEXT_LEN, translated, TEXT_LEN, err, sizeof(err))) {
+            fail(dir, err);
+        } else if (translated[0] == '\0') {
+            fail(dir, "I did not hear anyone. Hold the knob while you talk.");
+        } else {
+            ESP_LOGI(TAG, "Translated after %d ms", (int)((esp_timer_get_time() - t0) / 1000));
+            lvgl_port_lock(0);
+            strlcpy(results[dir].heard, heard_text, TEXT_LEN);
+            strlcpy(results[dir].text, translated, TEXT_LEN);
+            lvgl_port_unlock();
+            set_doing("Getting the voice");
+            size_t samples = 0;
+            int rate = 0;
+            voice_play_t play = { 0 };
+            int16_t *speech = NULL;
+            if (gemini_speak_stream(translated, on_voice, &play, err, sizeof(err)) && play.stream) {
+                speech = sounds_stream_close(play.stream, &samples);  // it goes on playing; this copy is kept
+                rate = play.rate;
+                streamed = true;
+            }
+            ESP_LOGI(TAG, "Voice after %d ms: %s", (int)((esp_timer_get_time() - t0) / 1000), speech ? "ok" : err);
+            if (speech) {
+                lvgl_port_lock(0);
+                results[dir].aac = (uint8_t *)speech;
+                results[dir].aac_len = samples * 2;
+                results[dir].pcm_rate = rate;
+                lvgl_port_unlock();
+            }
+        }
+    }
+    gemini_on_stage(NULL);
+    heap_caps_free(heard_text);
+    heap_caps_free(translated);
+}
+
 static void ask_mac(int dir, const uint8_t *clip, size_t len)
 {
     char url[220], base[170];
@@ -370,18 +481,22 @@ static void translate(int dir, const uint8_t *clip, size_t len, bool silent)
     lvgl_port_lock(0);
     working = dir;
     doing = "";
+    receiving = streamed = false;
     lvgl_port_unlock();
-    clear_result(dir);
+    if (!silent) {
+        clear_result(dir);  // nothing was said: keep the last translation
+    }
     if (silent) {
-        fail(dir, "I did not hear anyone. Hold the knob while you talk.");
+    } else if (gemini_chosen()) {
+        ask_gemini(dir, clip, len);
     } else {
         ask_mac(dir, clip, len);
     }
     lvgl_port_lock(0);
     working = -1;
     refresh();
-    if (ui_alive && sel == dir && results[dir].aac) {
-        sounds_play_aac(results[dir].aac, results[dir].aac_len);
+    if (ui_alive && sel == dir && results[dir].aac && !streamed) {
+        play_result(dir);
     }
     lvgl_port_unlock();
 }

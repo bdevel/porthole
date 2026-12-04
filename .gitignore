@@ -91,3 +91,6 @@ managed_components
 # Device unique factory data (keys and IDs)
 backups/
 nvsfactory*.bin
+
+# Secrets, such as the Gemini API key (see .env.example)
+.env

@@ -229,8 +229,22 @@ static const sound_t sounds[] = {
 
 static const uint8_t volume_steps[] = { 25, 50, 75, 95, 100 };
 
+#define STREAM_BLOCK   (16000)  // samples in each piece of a stream
+#define STREAM_BLOCKS  (180)    // up to two minutes at 24 kHz
+#define STREAM_START_MS (300)   // buffered before it starts, so it does not stutter
+
+struct sounds_stream {
+    int rate;
+    int16_t *blocks[STREAM_BLOCKS];
+    volatile size_t written;
+    volatile bool closed;   // by the writer
+    volatile bool played;   // by the play task
+};
+static portMUX_TYPE stream_mux = portMUX_INITIALIZER_UNLOCKED;
+
 typedef struct {
     int sound;            // index into sounds[], or -1 to play pcm
+    sounds_stream_t *stream;  // or this, as it arrives
     const int16_t *pcm;   // mono samples, owned by the caller
     size_t aac_len;       // not 0: pcm is this many bytes of AAC instead
     size_t samples;
@@ -257,6 +271,37 @@ static lv_timer_t *tick;
 
 // The BSP caps volume at 95 to avoid distortion. Above that, go to the codec
 // directly so 100 is really 100.
+static volatile bool volume_changed;
+
+static void stream_free(sounds_stream_t *st)
+{
+    for (int i = 0; i < STREAM_BLOCKS && st->blocks[i]; i++) {
+        heap_caps_free(st->blocks[i]);
+    }
+    heap_caps_free(st);
+}
+
+// The writer and the play task each let go once; the second frees it.
+static void stream_let_go(sounds_stream_t *st, bool writer)
+{
+    portENTER_CRITICAL(&stream_mux);
+    if (writer) {
+        st->closed = true;
+    } else {
+        st->played = true;
+    }
+    bool both = st->closed && st->played;
+    portEXIT_CRITICAL(&stream_mux);
+    if (both) {
+        stream_free(st);
+    }
+}
+
+void sounds_volume_changed(void)
+{
+    volume_changed = true;
+}
+
 static void set_volume(int v)
 {
     if (v > 95) {
@@ -363,10 +408,143 @@ static void play_pcm(const job_t *job, int16_t *buf)
     set_volume(settings_volume());
     write_silence(buf, job->rate, 60);  // let the amplifier's switch on pop pass
     for (size_t i = 0; i < job->samples && !stop_requested; i += CHUNK) {
+        if (volume_changed) {
+            volume_changed = false;
+            set_volume(settings_volume());
+        }
         size_t n = LV_MIN(job->samples - i, CHUNK), done = 0;
         bsp_i2s_write((void *)(job->pcm + i), n * sizeof(int16_t), &done, 0);
     }
     write_silence(buf, job->rate, 60);
+}
+
+static void play_stream(sounds_stream_t *st, int16_t *buf)
+{
+    size_t start = (size_t)st->rate * STREAM_START_MS / 1000, pos = 0;
+    while (!stop_requested && !st->closed && st->written < start) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (!stop_requested && st->written > 0 && bsp_codec_set_fs(st->rate, 16, 1) == ESP_OK) {
+        ESP_LOGI(TAG, "Playing a stream at %d Hz", st->rate);
+        set_volume(settings_volume());
+        write_silence(buf, st->rate, 60);
+        while (!stop_requested) {
+            size_t have = st->written;
+            if (pos >= have) {
+                if (st->closed && pos >= st->written) {
+                    break;
+                }
+                vTaskDelay(pdMS_TO_TICKS(10));  // waiting for more
+                continue;
+            }
+            if (volume_changed) {
+                volume_changed = false;
+                set_volume(settings_volume());
+            }
+            size_t in_block = STREAM_BLOCK - pos % STREAM_BLOCK;
+            size_t n = LV_MIN(LV_MIN(have - pos, in_block), CHUNK), done = 0;
+            bsp_i2s_write(st->blocks[pos / STREAM_BLOCK] + pos % STREAM_BLOCK, n * sizeof(int16_t), &done, 0);
+            pos += n;
+        }
+        write_silence(buf, st->rate, 60);
+        ESP_LOGI(TAG, "Played %u ms of the stream%s", (unsigned)(pos * 1000 / st->rate), stop_requested ? ", stopped" : "");
+    }
+    stream_let_go(st, false);
+}
+
+/* ---------- turning the volume while something plays ---------- */
+
+static lv_obj_t *vol_pill;
+static lv_timer_t *vol_timer;
+
+static void vol_hide(lv_timer_t *t)
+{
+    if (vol_pill) {
+        lv_obj_del(vol_pill);
+        vol_pill = NULL;
+    }
+    vol_timer = NULL;
+    settings_save();
+}
+
+void sounds_turn_volume(int d)
+{
+    settings_set_volume(LV_CLAMP(0, settings_volume() + d, 100));
+    sounds_volume_changed();
+    if (vol_pill == NULL) {
+        vol_pill = lv_label_create(lv_layer_top());
+        lv_obj_set_style_text_font(vol_pill, FONT_BODY, 0);
+        lv_obj_set_style_text_color(vol_pill, COLOR_TEXT, 0);
+        lv_obj_set_style_bg_color(vol_pill, lv_color_hex(0x262626), 0);
+        lv_obj_set_style_bg_opa(vol_pill, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(vol_pill, 18, 0);
+        lv_obj_set_style_pad_hor(vol_pill, 16, 0);
+        lv_obj_set_style_pad_ver(vol_pill, 6, 0);
+        lv_obj_align(vol_pill, LV_ALIGN_TOP_MID, 0, 34);
+    }
+    lv_label_set_text_fmt(vol_pill, LV_SYMBOL_VOLUME_MAX "  Volume %d", settings_volume());
+    if (vol_timer) {
+        lv_timer_reset(vol_timer);
+    } else {
+        vol_timer = lv_timer_create(vol_hide, 1500, NULL);
+        lv_timer_set_repeat_count(vol_timer, 1);
+    }
+}
+
+sounds_stream_t *sounds_stream_open(int rate)
+{
+    sounds_stream_t *st = heap_caps_calloc(1, sizeof(*st), MALLOC_CAP_SPIRAM);
+    if (st == NULL || recorder_busy()) {
+        heap_caps_free(st);
+        return NULL;
+    }
+    st->rate = rate;
+    if (playing) {
+        stop_requested = true;  // like a new voice message, it cuts off what is playing
+    }
+    pcm_queued = (const int16_t *)st;
+    job_t job = { .sound = -1, .stream = st };
+    if (xQueueSend(play_q, &job, pdMS_TO_TICKS(500)) != pdTRUE) {
+        pcm_queued = NULL;
+        heap_caps_free(st);
+        return NULL;
+    }
+    return st;
+}
+
+void sounds_stream_write(sounds_stream_t *st, const int16_t *s, size_t n)
+{
+    while (st && n > 0) {
+        size_t at = st->written, block = at / STREAM_BLOCK;
+        if (block >= STREAM_BLOCKS) {
+            return;  // too long: the rest is left out
+        }
+        if (st->blocks[block] == NULL &&
+            (st->blocks[block] = heap_caps_malloc(STREAM_BLOCK * sizeof(int16_t), MALLOC_CAP_SPIRAM)) == NULL) {
+            return;
+        }
+        size_t room = STREAM_BLOCK - at % STREAM_BLOCK, k = LV_MIN(room, n);
+        memcpy(st->blocks[block] + at % STREAM_BLOCK, s, k * sizeof(int16_t));
+        st->written = at + k;  // only after the samples are there
+        s += k;
+        n -= k;
+    }
+}
+
+int16_t *sounds_stream_close(sounds_stream_t *st, size_t *samples)
+{
+    *samples = 0;
+    if (st == NULL) {
+        return NULL;
+    }
+    size_t n = st->written;
+    int16_t *copy = n ? heap_caps_malloc(n * sizeof(int16_t), MALLOC_CAP_SPIRAM) : NULL;
+    for (size_t at = 0; copy && at < n; at += STREAM_BLOCK) {
+        memcpy(copy + at, st->blocks[at / STREAM_BLOCK], LV_MIN(STREAM_BLOCK, n - at) * sizeof(int16_t));
+    }
+    *samples = copy ? n : 0;
+    stream_let_go(st, true);
+    return copy;
 }
 
 /* ---------- AAC ---------- */
@@ -468,6 +646,10 @@ static bool play_aac_cb(int16_t *s, size_t n, int rate, void *ctx)
         set_volume(settings_volume());
         write_silence(p->silence, rate, 60);
     }
+    if (volume_changed) {
+        volume_changed = false;
+        set_volume(settings_volume());
+    }
     audio_fx_stream_run(&p->fx, s, n);
     size_t done = 0;
     bsp_i2s_write(s, n * sizeof(int16_t), &done, 0);
@@ -529,6 +711,17 @@ static void sound_task(void *arg)
         playing = true;
         radio_stop_and_wait();  // only things played on purpose get this far
         now_label = NULL;
+        if (job.stream) {
+            pcm_playing = (const int16_t *)job.stream;
+            if (pcm_queued == pcm_playing) {
+                pcm_queued = NULL;
+            }
+            play_stream(job.stream, buf);
+            pcm_playing = NULL;
+            bsp_codec_dev_stop();
+            playing = false;
+            continue;
+        }
         if (job.sound < 0) {
             pcm_playing = job.pcm;
             if (pcm_queued == job.pcm) {

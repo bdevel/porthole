@@ -21,6 +21,8 @@ extern const app_t app_games;
 extern const app_t app_translate;
 extern const app_t app_books;
 extern const app_t app_bluetooth;
+extern const app_t app_lighthouse;
+extern const app_t app_wifi;       // opened from Settings
 
 // Background work each app needs before it is first opened.
 void recorder_init(void);
@@ -70,9 +72,25 @@ bool sounds_play_now(const char *name);  // the same, but cuts off a game's soun
 bool sounds_play_pcm(const int16_t *pcm, size_t samples, int rate);
 bool sounds_play_aac(const void *aac, size_t len);  // the same, for AAC (ADTS), decoded as it plays
 bool sounds_pcm_in_use(const void *pcm);
-bool sounds_clip_active(void);  // one of those two is playing, or about to
+bool sounds_clip_active(void);  // a clip or a stream is playing, or about to
 bool sounds_playing(void);      // anything at all
 void sounds_stop(void);
+// Applies settings_volume() to what is playing now. Only sets a flag, as the
+// play task changes the codec itself.
+void sounds_volume_changed(void);
+// Turns the volume up or down by d while something plays, saves it, and shows
+// it for a moment over the screen. LVGL task only.
+void sounds_turn_volume(int d);
+
+// Plays audio that is still arriving, such as Gemini's voice, starting as soon
+// as there is a little of it. Mono 16 bit samples at rate. Safe from any task.
+typedef struct sounds_stream sounds_stream_t;
+sounds_stream_t *sounds_stream_open(int rate);
+void sounds_stream_write(sounds_stream_t *st, const int16_t *s, size_t n);
+// Ends it. Returns a copy of all of it in PSRAM, to keep (free it with
+// heap_caps_free), or NULL if there was none. It goes on playing to the end
+// and then frees itself.
+int16_t *sounds_stream_close(sounds_stream_t *st, size_t *samples);
 // Plays the wake up sound until alarm_ringing() is false or sounds_stop(). It
 // starts quiet and takes a minute to reach full volume (the speaker is at 80
 // or more). Does nothing while any sound is playing, so it can be called over

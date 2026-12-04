@@ -609,6 +609,10 @@ static void leave(void)
 
 static void on_input(input_event_t ev)
 {
+    if ((ev == INPUT_ROTATE_RIGHT || ev == INPUT_ROTATE_LEFT) && sounds_clip_active() && !viewer && !menu_is_open()) {
+        sounds_turn_volume(ev == INPUT_ROTATE_RIGHT ? 5 : -5);  // like the radio
+        return;
+    }
     if (viewer) {
         if (ev == INPUT_CLICK) {
             viewer_close();
@@ -1091,6 +1095,63 @@ int messages_add(message_in_t *in, const char *sound)
         sounds_play_named(sound ? sound : "Notification");
     }
     return id;
+}
+
+static message_t *find_message(int id)
+{
+    for (int i = 0; i < count; i++) {
+        if (store[i]->id == id) {
+            return store[i];
+        }
+    }
+    return NULL;
+}
+
+void messages_voice_playing(int id)
+{
+    lvgl_port_lock(0);
+    playing_id = id;
+    lvgl_port_unlock();
+}
+
+void messages_attach_voice(int id, int16_t *pcm, size_t samples, int rate)
+{
+    msg_record_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_SPIRAM);
+    lvgl_port_lock(0);
+    message_t *m = find_message(id);
+    bool ok = r && pcm && samples && m && !m->pcm && !m->pcm_samples && !m->px && !m->has_picture;
+    if (ok) {
+        r->id = m->id;
+        r->unread = m->unread;
+        r->has_light = m->has_light;
+        r->light = m->light;
+        r->pcm_samples = samples;
+        r->pcm_rate = rate;
+        r->epoch = m->epoch;
+        strlcpy(r->title, m->title, sizeof(r->title));
+        strlcpy(r->text, m->text, sizeof(r->text));
+        strlcpy(r->from, m->from, sizeof(r->from));
+    }
+    lvgl_port_unlock();
+    // Saved again with its voice, outside the lock, as writing it takes a moment.
+    bool saved = ok && msg_store_save(r, NULL, pcm, NULL, 0);
+    lvgl_port_lock(0);
+    m = find_message(id);
+    if (ok && m && !m->pcm) {
+        m->pcm = pcm;
+        m->pcm_samples = samples;
+        m->pcm_rate = rate;
+        m->aac_len = 0;
+        m->saved = m->saved || saved;
+        pcm = NULL;
+        enforce_caps();
+        if (ui_alive && feed) {
+            build_feed();  // shows that it can be played
+        }
+    }
+    lvgl_port_unlock();
+    heap_caps_free(pcm);
+    heap_caps_free(r);
 }
 
 int messages_unread(void)

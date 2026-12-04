@@ -25,6 +25,32 @@ menu "Watcher"
         help
             The Watcher answers at http://<name>.local on your network.
 
+    config WATCHER_GEMINI_KEY
+        string "Gemini API key"
+        default ""
+        help
+            With a key, hold to talk and Translate go straight to Google's
+            Gemini API, with no computer needed. Set it with `make gemini`,
+            which keeps it in sdkconfig (ignored by git).
+
+    config WATCHER_GEMINI_MODEL
+        string "Gemini model for listening and answering"
+        default "gemini-flash-latest"
+
+    config WATCHER_GEMINI_TTS_MODEL
+        string "Gemini model for speaking"
+        default "gemini-3.8-flash-tts"
+
+    config WATCHER_GEMINI_VOICE_MALE
+        string "Gemini's male voice"
+        default "Iapetus"
+        help
+            One of Gemini's prebuilt voices, chosen in Settings, Voice.
+
+    config WATCHER_GEMINI_VOICE_FEMALE
+        string "Gemini's female voice"
+        default "Gacrux"
+
     config WATCHER_TZ
         string "Time zone"
         default "UTC0"

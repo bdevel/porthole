@@ -23,6 +23,8 @@ static int timer_seconds = 5 * 60, drive_best, pairs_best, herd_best, nectar_bes
 static int book_wpm = 300, book_scroll = 1;
 static char listener[160];
 static int64_t listener_seen_us = -1;
+static bool voice_mac;
+static bool voice_female;
 
 static int clamp(int v, int lo, int hi)
 {
@@ -72,6 +74,10 @@ void settings_load(void)
                 settings_set_book_wpm(atoi(val));
             } else if (strcmp(key, "rtc_set") == 0) {
                 rtc_set = atoi(val) != 0;
+            } else if (strcmp(key, "voice_female") == 0) {
+                voice_female = atoi(val) != 0;
+            } else if (strcmp(key, "voice_mac") == 0) {
+                voice_mac = atoi(val) != 0;
             } else if (strcmp(key, "listener") == 0) {
                 strlcpy(listener, val, sizeof(listener));
             }
@@ -92,7 +98,8 @@ void settings_save(void)
         ESP_LOGW(TAG, "Could not save %s", PATH);
         return;
     }
-    fprintf(f, "volume=%d\nlight=%d\nscreen=%d\nlistener=%s\n", volume, light, screen, listener);
+    fprintf(f, "volume=%d\nlight=%d\nscreen=%d\nlistener=%s\nvoice_mac=%d\nvoice_female=%d\n", volume, light, screen, listener, voice_mac,
+            voice_female);
     fprintf(f, "clock_24h=%d\nalarm_on=%d\nalarm_minutes=%d\nrtc_set=%d\n", clock_24h, alarm_on, alarm_minutes,
             rtc_set);
     fprintf(f, "timer_seconds=%d\ndrive_best=%d\npairs_best=%d\nherd_best=%d\nnectar_best=%d\nbook_wpm=%d\nbook_scroll=%d\n"
@@ -100,6 +107,26 @@ void settings_save(void)
             timer_seconds, drive_best, pairs_best, herd_best, nectar_best, book_wpm,
             book_scroll, geode_best);
     fclose(f);
+}
+
+bool settings_voice_female(void)
+{
+    return voice_female;
+}
+
+void settings_set_voice_female(bool female)
+{
+    voice_female = female;
+}
+
+bool settings_voice_mac(void)
+{
+    return voice_mac;
+}
+
+void settings_set_voice_mac(bool mac)
+{
+    voice_mac = mac;
 }
 
 const char *settings_listener(void)
